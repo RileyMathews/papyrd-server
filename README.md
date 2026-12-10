@@ -28,6 +28,7 @@ I do not vibe code and review any AI generated code before committing.
 # Running
 
 This docker compose example should get the app running but feel free to modify for the specifics of your homelab setup.
+The web and ingest containers apply pending database migrations before starting. When running the binaries directly, run `papyrd migrate --force` before starting either one.
 
 ```yaml
 services:
@@ -52,7 +53,7 @@ services:
   papyrd-ingest: # OPTIONAL only use if you want to use the ingest directory
     image: ghcr.io/rileymathews/papyrd-server:latest
     restart: unless-stopped
-    command: ["/app/ingest"]
+    command: ["/app/bin/ingest"]
     environment:
       DATABASE_URL: postgres://papyrd:change-me@postgres:5432/papyrd
       PAPYRD_SESSION_SECRET: change-this-to-a-long-random-string

@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+    set -- /app/papyrd
+fi
+
+if [ "$1" = migrate ]; then
+    exec /app/papyrd "$@"
+fi
+
+# Existing Compose files use /app/ingest for both the command and the inbox.
+if [ "$1" = /app/ingest ]; then
+    shift
+    set -- /app/bin/ingest "$@"
+fi
+
+/app/papyrd migrate --force &
+migration_pid=$!
+stop_migration() {
+    kill -TERM "$migration_pid" 2>/dev/null || true
+    wait "$migration_pid" || true
+    exit "$1"
+}
+trap 'stop_migration 143' TERM
+trap 'stop_migration 130' INT
+wait "$migration_pid"
+trap - TERM INT
+
+exec "$@"

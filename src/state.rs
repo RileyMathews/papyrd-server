@@ -30,8 +30,6 @@ impl AppState {
             .max_connections(5)
             .connect(&config.database_url)
             .await?;
-        sqlx::migrate!("./migrations").run(&db).await?;
-
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,

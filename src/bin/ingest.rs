@@ -1,13 +1,14 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
+    pin::Pin,
 };
 
 use notify::{Config as NotifyConfig, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use papyrd::{
     config::Config,
     ingest::{self, IngestError},
-    state,
+    shutdown, state,
 };
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
@@ -15,6 +16,8 @@ use tracing::{debug, error, info, warn};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
+    let shutdown = shutdown::signal();
+    tokio::pin!(shutdown);
 
     let config = Config::from_env()?;
     let ingest_root = config.ingest_root.clone();
@@ -24,7 +27,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = state::AppState::new(config).await?;
 
     info!(path = %ingest_root.display(), "starting initial ingest directory scan");
-    process_existing_files(&state, &ingest_root).await?;
+    if process_existing_files(&state, &ingest_root, shutdown.as_mut()).await? {
+        return Ok(());
+    }
     info!(path = %ingest_root.display(), "initial ingest directory scan completed");
 
     let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
@@ -54,7 +59,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!(path = %ingest_root.display(), "starting ingest watcher");
 
-    while let Some(path) = rx.recv().await {
+    while let Some(path) = tokio::select! {
+        biased;
+        () = &mut shutdown => None,
+        path = rx.recv() => path,
+    } {
         if !is_epub(&path) {
             debug!(path = %path.display(), "ignoring non-epub path");
             continue;
@@ -72,10 +81,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn process_existing_files(
     state: &state::AppState,
     ingest_root: &Path,
-) -> Result<(), std::io::Error> {
+    mut shutdown: Pin<&mut impl Future<Output = ()>>,
+) -> Result<bool, std::io::Error> {
     let mut entries = tokio::fs::read_dir(ingest_root).await?;
 
-    while let Some(entry) = entries.next_entry().await? {
+    while let Some(entry) = tokio::select! {
+        biased;
+        () = &mut shutdown => return Ok(true),
+        entry = entries.next_entry() => entry?,
+    } {
         let path = entry.path();
         let file_type = entry.file_type().await?;
         if !file_type.is_file() || !is_epub(&path) {
@@ -90,7 +104,7 @@ async fn process_existing_files(
         }
     }
 
-    Ok(())
+    Ok(false)
 }
 
 async fn process_file(

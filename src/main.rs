@@ -1,8 +1,23 @@
-use papyrd::{config::Config, state, web};
+use std::process::ExitCode;
+
+use papyrd::{config::Config, migrations, shutdown, state, web};
 use tracing::info;
 
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    // Dispatch migrations before starting Axum's Tokio runtime: Laravel's CLI starts its own.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "migrate")
+    {
+        return Ok(migrations::command());
+    }
+
+    serve()?;
+    Ok(ExitCode::SUCCESS)
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
 
     let config = Config::from_env()?;
@@ -13,7 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!(address = %config.bind_address, "starting server");
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown::signal())
         .await?;
 
     Ok(())
@@ -28,30 +43,4 @@ fn init_tracing() {
         .with_target(false)
         .compact()
         .init();
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-
-    info!("shutdown signal received");
 }
