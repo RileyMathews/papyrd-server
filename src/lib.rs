@@ -8,7 +8,7 @@ pub mod handlers;
 pub mod ingest;
 pub mod kosync_hash;
 mod legacy;
+pub mod models;
 pub mod permissions;
-pub mod repositories;
 pub mod state;
 pub mod web;

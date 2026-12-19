@@ -1,3 +1,5 @@
+pub mod catalog;
+
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 

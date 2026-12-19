@@ -1,34 +1,60 @@
-use std::process::ExitCode;
+use std::{process::ExitCode, time::Duration};
 
+use laravel::{Error, db};
 use papyrd::{app, config::Config, state, web};
-use tracing::info;
 
-fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    if matches!(
-        std::env::args().nth(1).as_deref(),
-        Some("migrate" | "migrate:status")
-    ) {
-        return Ok(app::configure()?.run());
+fn main() -> laravel::Result<ExitCode> {
+    match std::env::args().nth(1).as_deref() {
+        Some("migrate" | "migrate:status") => return Ok(app::configure()?.run()),
+        Some("db:wait") => wait_for_database()?,
+        _ => serve()?,
     }
-    serve()?;
     Ok(ExitCode::SUCCESS)
 }
 
 #[tokio::main]
-async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+async fn wait_for_database() -> laravel::Result<()> {
+    let app = app::configure()?.try_create()?;
+    app.boot().await?;
+    app.scope(async || {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match db::query!("select 1").scalar::<i32>().await {
+                    Ok(_) => return Ok(()),
+                    Err(error) if app::database_unavailable(&error) => {
+                        eprintln!("Waiting for PostgreSQL: {error}");
+                    }
+                    Err(error) => return Err(error),
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        })
+        .await
+        .map_err(|_| Error::msg("PostgreSQL was not ready within 30 seconds"))?
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn serve() -> laravel::Result<()> {
     init_tracing();
 
     let config = Config::from_env()?;
-    let state = state::AppState::new(config.clone()).await?;
-    let app = web::app(state);
-    let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
+    let address = config.bind_address;
+    let state = state::AppState::new(config)?;
+    let app = app::configure()?
+        .with_services(|services| {
+            services.instance(state);
+        })
+        .with_routing(|routing, _| {
+            // These routes already implement Papyrd's cookie and protocol authentication.
+            routing.routes(web::routes);
+        })
+        .with_middleware(|middleware, _| web::middleware(middleware))
+        .try_create()?;
 
-    info!(address = %config.bind_address, "starting server");
-
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-
+    app.serve(address).await?;
     Ok(())
 }
 
@@ -41,30 +67,4 @@ fn init_tracing() {
         .with_target(false)
         .compact()
         .init();
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-
-    info!("shutdown signal received");
 }

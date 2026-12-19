@@ -1,18 +1,20 @@
 use askama::Template;
 use axum::{
     body::Bytes,
-    extract::{Multipart, State},
-    response::{Html, IntoResponse, Redirect, Response},
+    extract::Multipart,
+    response::{Html, Redirect},
 };
-use axum_extra::extract::PrivateCookieJar;
+use laravel::{
+    container::Inject,
+    http::{IntoResponse, Response},
+};
 
 use crate::{
-    auth,
+    auth::{self, SessionJar},
     error::AppError,
     handlers::nav::NavView,
     ingest::{self, IngestError},
-    permissions::Permission,
-    repositories::user_permissions,
+    permissions::{Permission, PermissionSet},
     state::AppState,
 };
 
@@ -42,29 +44,34 @@ struct UploadResult {
     message: String,
 }
 
-pub async fn upload_form(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
-) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+pub async fn upload_form(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = PermissionSet::for_user(user.id).await?;
     permissions.require(Permission::PublicationUpload)?;
     let nav = NavView::from_permissions(&permissions);
 
-    render_upload(nav, None, None, Vec::new())
+    let html = UploadTemplate {
+        error: None,
+        summary: None,
+        results: Vec::new(),
+        nav,
+        active_nav: "upload",
+    }
+    .render()?;
+    Ok(Html(html).into_response())
 }
 
 pub async fn upload(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     mut multipart: Multipart,
 ) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = PermissionSet::for_user(user.id).await?;
     permissions.require(Permission::PublicationUpload)?;
     let nav = NavView::from_permissions(&permissions);
 
@@ -102,16 +109,7 @@ pub async fn upload(
         );
     }
 
-    if results.is_empty() {
-        return render_upload(
-            nav,
-            Some("Choose one or more EPUB files to upload."),
-            None,
-            results,
-        );
-    }
-
-    let summary = UploadSummary {
+    let summary = (!results.is_empty()).then(|| UploadSummary {
         uploaded_count: results
             .iter()
             .filter(|result| result.status_class == "success")
@@ -124,9 +122,18 @@ pub async fn upload(
             .iter()
             .filter(|result| result.status_class == "error")
             .count(),
-    };
-
-    render_upload(nav, None, Some(summary), results)
+    });
+    let html = UploadTemplate {
+        error: results
+            .is_empty()
+            .then_some("Choose one or more EPUB files to upload."),
+        summary,
+        results,
+        nav,
+        active_nav: "upload",
+    }
+    .render()?;
+    Ok(Html(html).into_response())
 }
 
 async fn upload_result_for_file(
@@ -169,21 +176,4 @@ async fn upload_result_for_file(
         }),
         Err(IngestError::App(error)) => Err(error),
     }
-}
-
-fn render_upload(
-    nav: NavView,
-    error: Option<&str>,
-    summary: Option<UploadSummary>,
-    results: Vec<UploadResult>,
-) -> Result<Response, AppError> {
-    let html = UploadTemplate {
-        error,
-        summary,
-        results,
-        nav,
-        active_nav: "upload",
-    }
-    .render()?;
-    Ok(Html(html).into_response())
 }

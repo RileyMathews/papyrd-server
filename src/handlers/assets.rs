@@ -2,29 +2,34 @@ use std::path::{Component, Path, PathBuf};
 
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, State},
+    extract::Path as AxumPath,
     http::HeaderMap,
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::PrivateCookieJar;
+use laravel::container::Inject;
 use uuid::Uuid;
 
-use crate::{auth, error::AppError, repositories::publications, state::AppState};
+use crate::{
+    auth::{self, SessionJar},
+    domain::publication::catalog,
+    error::AppError,
+    models::user::User,
+    state::AppState,
+};
 
 pub async fn download_epub(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     AxumPath(publication_id): AxumPath<Uuid>,
     headers: HeaderMap,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(_user) = authenticated_user(state.db(), &jar, &headers).await? else {
+    let Some(_user) = authenticated_user(&jar, &headers).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let Some(publication) =
-        publications::find_publication_by_id(state.db(), publication_id).await?
-    else {
+    let Some(publication) = catalog::find_publication_by_id(publication_id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
@@ -61,18 +66,16 @@ pub async fn download_epub(
 }
 
 pub async fn cover_image(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     AxumPath(publication_id): AxumPath<Uuid>,
     headers: HeaderMap,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(_user) = authenticated_user(state.db(), &jar, &headers).await? else {
+    let Some(_user) = authenticated_user(&jar, &headers).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let Some(publication) =
-        publications::find_publication_by_id(state.db(), publication_id).await?
-    else {
+    let Some(publication) = catalog::find_publication_by_id(publication_id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
@@ -179,13 +182,12 @@ fn content_disposition_header(filename: &str) -> Result<HeaderValue, AppError> {
 }
 
 async fn authenticated_user(
-    db: &sqlx::PgPool,
     jar: &PrivateCookieJar,
     headers: &HeaderMap,
-) -> Result<Option<crate::domain::user::User>, AppError> {
-    if let Some(user) = auth::current_user(db, jar).await? {
+) -> Result<Option<User>, AppError> {
+    if let Some(user) = auth::current_user(jar).await? {
         return Ok(Some(user));
     }
 
-    auth::basic_auth_user(db, headers.get(header::AUTHORIZATION)).await
+    auth::basic_auth_user(headers.get(header::AUTHORIZATION)).await
 }

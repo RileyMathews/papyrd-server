@@ -1,10 +1,5 @@
 use askama::Error as TemplateError;
-use axum::http::header;
-use axum::{
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
-use sqlx::Error as SqlxError;
+use laravel::http::{IntoResponse, Response, StatusCode, header};
 use thiserror::Error;
 use tracing::error;
 
@@ -13,7 +8,7 @@ pub enum AppError {
     #[error("template rendering failed")]
     Template(#[from] TemplateError),
     #[error("database operation failed")]
-    Database(#[from] SqlxError),
+    Database(laravel::Error),
     #[error("filesystem operation failed")]
     Io(#[from] std::io::Error),
     #[error("password hashing failed")]
@@ -24,6 +19,12 @@ pub enum AppError {
     BadRequest(&'static str),
     #[error("opds authentication required")]
     OpdsUnauthorized,
+}
+
+impl From<laravel::Error> for AppError {
+    fn from(error: laravel::Error) -> Self {
+        Self::Database(error)
+    }
 }
 
 impl IntoResponse for AppError {

@@ -1,10 +1,16 @@
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
+use laravel::{Error, db};
+use laravel_database::db::migrations::{MigrationsInternals, Migrator};
 use notify::{Config as NotifyConfig, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use papyrd::{
+    app,
     config::Config,
     ingest::{self, IngestError},
     state,
@@ -13,21 +19,39 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> laravel::Result<()> {
     init_tracing();
 
     let config = Config::from_env()?;
-    let ingest_root = config.ingest_root.clone();
-    tokio::fs::create_dir_all(&ingest_root).await?;
-    tokio::fs::create_dir_all(ingest_root.join("failed")).await?;
+    let app = app::configure()?.try_create()?;
+    app.boot().await?;
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        biased;
+        _ = &mut shutdown => return Ok(()),
+        result = app.scope(wait_for_schema) => result?,
+    }
 
-    let state = state::AppState::new(config).await?;
-
-    info!(path = %ingest_root.display(), "starting initial ingest directory scan");
-    process_existing_files(&state, &ingest_root).await?;
-    info!(path = %ingest_root.display(), "initial ingest directory scan completed");
-
+    tokio::fs::create_dir_all(config.ingest_root.join("failed")).await?;
+    let ingest_root = tokio::fs::canonicalize(&config.ingest_root).await?;
+    let state = state::AppState::new(config)?;
     let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
+    let queued = Arc::new(Mutex::new(HashSet::new()));
+    let enqueue = {
+        let queued = Arc::clone(&queued);
+        move |path: PathBuf| {
+            if is_epub(&path)
+                && queued
+                    .lock()
+                    .expect("ingest queue lock poisoned")
+                    .insert(path.clone())
+            {
+                let _ = tx.send(path);
+            }
+        }
+    };
+    let enqueue_event = enqueue.clone();
     let mut watcher = RecommendedWatcher::new(
         move |result: Result<notify::Event, notify::Error>| match result {
             Ok(event) => {
@@ -40,7 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 for path in event.paths {
                     debug!(path = %path.display(), "queueing file from watch event");
-                    let _ = tx.send(path);
+                    enqueue_event(path);
                 }
             }
             Err(error) => {
@@ -52,16 +76,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     watcher.watch(&ingest_root, RecursiveMode::NonRecursive)?;
 
-    info!(path = %ingest_root.display(), "starting ingest watcher");
-
-    while let Some(path) = rx.recv().await {
-        if !is_epub(&path) {
-            debug!(path = %path.display(), "ignoring non-epub path");
-            continue;
+    info!(path = %ingest_root.display(), "watching the inbox and queueing the startup backlog");
+    let scan = async {
+        let mut entries = tokio::fs::read_dir(&ingest_root).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_type().await?.is_file() {
+                enqueue(entry.path());
+            }
         }
+        Ok::<(), std::io::Error>(())
+    };
+    tokio::select! {
+        biased;
+        _ = &mut shutdown => return Ok(()),
+        result = scan => result?,
+    }
 
-        debug!(path = %path.display(), "processing watched epub path");
-        if let Err(error) = process_file(&state, &ingest_root, &path).await {
+    while let Some(path) = tokio::select! {
+        biased;
+        _ = &mut shutdown => None,
+        path = rx.recv() => path,
+    } {
+        queued
+            .lock()
+            .expect("ingest queue lock poisoned")
+            .remove(&path);
+        if let Err(error) = app
+            .scope(async || process_file(&state, &ingest_root, &path).await)
+            .await
+        {
             error!(path = %path.display(), error = ?error, "failed to process ingest file");
         }
     }
@@ -69,28 +112,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn process_existing_files(
-    state: &state::AppState,
-    ingest_root: &Path,
-) -> Result<(), std::io::Error> {
-    let mut entries = tokio::fs::read_dir(ingest_root).await?;
-
-    while let Some(entry) = entries.next_entry().await? {
-        let path = entry.path();
-        let file_type = entry.file_type().await?;
-        if !file_type.is_file() || !is_epub(&path) {
-            debug!(path = %path.display(), "ignoring existing non-epub path");
-            continue;
-        }
-
-        debug!(path = %path.display(), "processing existing epub found during startup scan");
-
-        if let Err(error) = process_file(state, ingest_root, &path).await {
-            error!(path = %path.display(), error = ?error, "failed to process existing ingest file");
-        }
+async fn wait_for_schema() -> laravel::Result<()> {
+    // Laravel 0.4 has no public read-only pending-migrations API.
+    let registered = laravel::resolve::<db::Migrations>().await?;
+    let required = registered.by_name();
+    if required.is_empty() {
+        return Err(Error::msg("Ingest has no registered migrations"));
     }
+    let migrator = Migrator {
+        connection: db::default_connection()?,
+        migrations: &registered,
+    };
+    let mut next_log = tokio::time::Instant::now();
+    loop {
+        let reason = match migrator.ran().await {
+            Ok(rows) => {
+                let applied: HashSet<_> = rows.into_iter().map(|row| row.name).collect();
+                let pending = required
+                    .keys()
+                    .filter(|name| !applied.contains(**name))
+                    .count();
+                if pending == 0 {
+                    return Ok(());
+                }
+                format!("{pending} migration(s) pending")
+            }
+            Err(error) if app::database_unavailable(&error) => error.to_string(),
+            Err(error) => return Err(error),
+        };
+        let now = tokio::time::Instant::now();
+        if now >= next_log {
+            info!(%reason, "waiting for the web service to migrate the database");
+            next_log = now + Duration::from_secs(30);
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
 
-    Ok(())
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {},
+        _ = terminate => {},
+    }
+    info!("shutdown signal received");
 }
 
 async fn process_file(

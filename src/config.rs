@@ -3,10 +3,11 @@ use std::{env, net::SocketAddr, path::PathBuf};
 use axum_extra::extract::cookie::Key;
 use sha2::{Digest, Sha512};
 
+pub(crate) mod postgres;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub bind_address: SocketAddr,
-    pub database_url: String,
     pub storage_root: PathBuf,
     pub ingest_root: PathBuf,
     pub session_key: Key,
@@ -28,7 +29,6 @@ impl Config {
             Err(_) => default_bind_address(),
         };
 
-        let database_url = env::var("DATABASE_URL").map_err(|_| ConfigError::MissingDatabaseUrl)?;
         let storage_root = env::var("PAPYRD_STORAGE_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("storage"));
@@ -51,7 +51,6 @@ impl Config {
 
         Ok(Self {
             bind_address,
-            database_url,
             storage_root,
             ingest_root,
             session_key,
@@ -66,6 +65,8 @@ impl Config {
 pub enum ConfigError {
     #[error("missing required DATABASE_URL environment variable")]
     MissingDatabaseUrl,
+    #[error("invalid PostgreSQL DATABASE_URL")]
+    InvalidDatabaseUrl,
     #[error("missing required PAPYRD_SESSION_SECRET environment variable")]
     MissingSessionSecret,
     #[error("invalid PAPYRD_BIND_ADDRESS")]

@@ -1,18 +1,24 @@
 use askama::Template;
 use axum::{
-    extract::{Path, State},
-    response::{Html, IntoResponse, Redirect, Response},
+    extract::Path,
+    response::{Html, Redirect},
 };
-use axum_extra::extract::PrivateCookieJar;
+use laravel::{
+    container::Inject,
+    db,
+    http::{IntoResponse, Response},
+};
 use uuid::Uuid;
 
 use crate::{
-    auth,
-    domain::publication::{PublicationDetail, PublicationSummary},
+    auth::{self, SessionJar},
+    domain::{
+        publication::{PublicationDetail, PublicationSummary, catalog},
+        reading_progress::ReadingProgress,
+    },
     error::AppError,
     handlers::nav::NavView,
-    permissions::Permission,
-    repositories::{publications, reading_progress, user_permissions},
+    permissions::{Permission, PermissionSet},
     state::AppState,
 };
 
@@ -41,17 +47,27 @@ struct SyncStatusView {
     updated_at: String,
 }
 
-pub async fn index(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
-) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = PermissionSet::for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
-    let publications = publications::list_publications(state.db()).await?;
+    let publications = db::query!(
+        "select
+            p.id, p.source_identifier, p.title, max(cover.storage_path) as cover_image_path,
+            coalesce(string_agg(c.name, ', ' order by pc.position nulls last, c.name), 'No contributors listed') as contributors,
+            to_json(array_remove(array_agg(c.name order by pc.position nulls last, c.name), null)) as contributor_names
+         from publications p
+         left join publication_contributors pc on pc.publication_id = p.id
+         left join contributors c on c.id = pc.contributor_id
+         left join assets cover on cover.publication_id = p.id and cover.kind = 'cover_image'
+         group by p.id
+         order by lower(coalesce(p.sort_title, p.title)), p.created_at desc",
+    )
+    .select_as::<PublicationSummary>()
+    .await?;
     let html = BooksTemplate {
         publications: &publications,
         nav,
@@ -63,25 +79,27 @@ pub async fn index(
 }
 
 pub async fn show(
-    State(state): State<AppState>,
     Path(publication_id): Path<Uuid>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = PermissionSet::for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
-    let Some(publication) =
-        publications::find_publication_by_id(state.db(), publication_id).await?
-    else {
+    let Some(publication) = catalog::find_publication_by_id(publication_id).await? else {
         return Ok(Redirect::to("/books").into_response());
     };
 
     let progress = match kosync_document_for_publication(&publication) {
         Some(document) => {
-            reading_progress::find_by_user_and_document(state.db(), user.id, &document).await?
+            db::query!(
+                "select progress, percentage, device, device_id, updated_at from reading_progress
+                 where user_id = {user.id} and document = {document}",
+            )
+            .select_one_as::<ReadingProgress>()
+            .await?
         }
         None => None,
     };
@@ -98,7 +116,7 @@ pub async fn show(
 }
 
 impl SyncStatusView {
-    fn from_progress(progress: Option<crate::domain::reading_progress::ReadingProgress>) -> Self {
+    fn from_progress(progress: Option<ReadingProgress>) -> Self {
         let Some(progress) = progress else {
             return Self {
                 synced: false,
@@ -115,7 +133,10 @@ impl SyncStatusView {
             percentage: format!("{:.0}%", pct_display * 100.0),
             percentage_value: pct_display * 100.0,
             device: progress.device,
-            updated_at: progress.updated_at.format("%Y-%m-%d %H:%M UTC").to_string(),
+            updated_at: progress
+                .updated_at
+                .strftime("%Y-%m-%d %H:%M UTC")
+                .to_string(),
         }
     }
 }
@@ -129,25 +150,50 @@ fn kosync_document_for_publication(publication: &PublicationDetail) -> Option<St
 }
 
 pub async fn delete(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Path(publication_id): Path<Uuid>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = PermissionSet::for_user(user.id).await?;
     permissions.require(Permission::PublicationDelete)?;
 
-    if let Some(asset_paths) = publications::delete_publication(state.db(), publication_id).await? {
-        for asset_path in asset_paths {
-            let absolute_path = state.media_root().join(asset_path);
+    let asset_paths: Vec<String> = db::transaction(async |tx| {
+        let paths = db::query!(
+            tx,
+            "select storage_path from assets where publication_id = {publication_id}"
+        )
+        .select()
+        .await?
+        .into_iter()
+        .map(|row| row.try_get("storage_path"))
+        .collect::<laravel::Result<_>>()?;
+        let deleted = db::query!(tx, "delete from publications where id = {publication_id}")
+            .delete()
+            .await?;
+        if deleted == 0 {
+            return Ok(Vec::new());
+        }
+        db::query!(
+            tx,
+            "delete from contributors c where not exists (
+                select 1 from publication_contributors pc where pc.contributor_id = c.id
+            )",
+        )
+        .delete()
+        .await?;
+        Ok(paths)
+    })
+    .await?;
 
-            if let Err(error) = tokio::fs::remove_file(&absolute_path).await
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(path = %absolute_path.display(), error = ?error, "failed to remove publication asset");
-            }
+    for asset_path in asset_paths {
+        let absolute_path = state.media_root().join(asset_path);
+        if let Err(error) = tokio::fs::remove_file(&absolute_path).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %absolute_path.display(), error = ?error, "failed to remove publication asset");
         }
     }
 

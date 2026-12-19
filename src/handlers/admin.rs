@@ -1,22 +1,27 @@
-use std::collections::HashSet;
+use std::time::Duration;
 
 use askama::Template;
 use axum::{
-    extract::{Path, Query, State},
-    response::{Html, IntoResponse, Redirect, Response},
+    extract::{Path, Query},
+    response::{Html, Redirect},
 };
 use axum_extra::extract::{Form, PrivateCookieJar};
-use chrono::{Duration, Utc};
+use laravel::{
+    container::Inject,
+    db,
+    http::{IntoResponse, Response},
+    model::create,
+    time::{Dates, Timestamp},
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    auth,
-    domain::user::User,
+    auth::{self, SessionJar},
     error::AppError,
     handlers::nav::NavView,
-    permissions::Permission,
-    repositories::{signup_invites, user_permissions, users},
+    models::{signup_invite::SignupInvite, user::User},
+    permissions::{Permission, PermissionSet},
     state::AppState,
 };
 
@@ -86,19 +91,19 @@ pub struct InviteForm {
     note: Option<String>,
 }
 
-pub async fn users(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
-) -> Result<Response, AppError> {
-    let Some(current_user) = auth::current_user(state.db(), &jar).await? else {
+pub async fn users(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+    let Some(current_user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let current_permissions =
-        user_permissions::permission_set_for_user(state.db(), current_user.id).await?;
+    let current_permissions = PermissionSet::for_user(current_user.id).await?;
     current_permissions.require(Permission::UserPermissionsEdit)?;
     let nav = NavView::from_permissions(&current_permissions);
 
-    let users = users::list_users(state.db()).await?;
+    let users = User::query()
+        .order_by(db::raw!("lower(username)").asc())
+        .order_by(User::created_at.asc())
+        .get()
+        .await?;
     let html = AdminUsersTemplate {
         users: &users,
         nav,
@@ -110,24 +115,21 @@ pub async fn users(
 }
 
 pub async fn edit_permissions_form(
-    State(state): State<AppState>,
     Path(user_id): Path<Uuid>,
     Query(query): Query<PermissionQuery>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(current_user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(current_user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let current_permissions =
-        user_permissions::permission_set_for_user(state.db(), current_user.id).await?;
+    let current_permissions = PermissionSet::for_user(current_user.id).await?;
     current_permissions.require(Permission::UserPermissionsEdit)?;
     let nav = NavView::from_permissions(&current_permissions);
 
-    let Some(user) = users::find_user_by_id(state.db(), user_id).await? else {
+    let Some(user) = User::find(user_id).await? else {
         return Ok(Redirect::to("/admin/users").into_response());
     };
-    let active_permissions =
-        user_permissions::list_permissions_for_user(state.db(), user.id).await?;
+    let active_permissions = PermissionSet::for_user(user.id).await?;
     let permission_options = permission_options(&active_permissions);
     let html = AdminUserPermissionsTemplate {
         user: &user,
@@ -142,43 +144,65 @@ pub async fn edit_permissions_form(
 }
 
 pub async fn update_permissions(
-    State(state): State<AppState>,
     Path(user_id): Path<Uuid>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
     Form(form): Form<PermissionForm>,
 ) -> Result<Response, AppError> {
-    let Some(current_user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(current_user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let current_permissions =
-        user_permissions::permission_set_for_user(state.db(), current_user.id).await?;
+    let current_permissions = PermissionSet::for_user(current_user.id).await?;
     current_permissions.require(Permission::UserPermissionsEdit)?;
 
-    let Some(user) = users::find_user_by_id(state.db(), user_id).await? else {
+    let Some(user) = User::find(user_id).await? else {
         return Ok(Redirect::to("/admin/users").into_response());
     };
     let permissions = parse_permissions(&form.permissions)?;
-    user_permissions::set_permissions_for_user(state.db(), user.id, &permissions, current_user.id)
-        .await?;
+    db::transaction(async |tx| {
+        db::query!(tx, "select id from users where id = {user_id} for update")
+            .select_one()
+            .await?;
+        db::query!(tx, "delete from user_permissions where user_id = {user_id}")
+            .delete()
+            .await?;
+        PermissionSet::grant(tx, user_id, &permissions, current_user.id).await
+    })
+    .await?;
 
     let location = format!("/admin/users/{}/permissions?saved=1", user.id);
     Ok(Redirect::to(&location).into_response())
 }
 
 pub async fn invites(
-    State(state): State<AppState>,
     Query(query): Query<InvitesQuery>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some((_current_user, nav)) = invite_admin_context(&state, &jar).await? else {
+    let Some((_current_user, nav)) = invite_admin_context(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let invites: Vec<InviteView> = signup_invites::list_open_invites(state.db())
-        .await?
-        .into_iter()
-        .map(InviteView::from_invite)
-        .collect();
+    let rows = db::query!(
+        "select invites.id, invites.invite_key, invites.note, invites.expires_at, users.username
+         from signup_invites invites left join users on users.id = invites.created_by_user_id
+         where invites.revoked_at is null and invites.used_at is null and invites.expires_at > now()
+         order by invites.created_at desc",
+    )
+    .select()
+    .await?;
+    let mut invites = Vec::with_capacity(rows.len());
+    for row in rows {
+        let key: String = row.try_get("invite_key")?;
+        let expires_at: Timestamp = row.try_get("expires_at")?;
+        invites.push(InviteView {
+            id: row.try_get("id")?,
+            link: format!("/signup?invite={key}"),
+            note: row.try_get("note")?,
+            created_by: row
+                .try_get::<Option<String>>("username")?
+                .unwrap_or_else(|| "Deleted user".to_owned()),
+            expires_at: expires_at.strftime("%Y-%m-%d %H:%M UTC").to_string(),
+        });
+    }
     let has_invites = !invites.is_empty();
     let html = AdminInvitesTemplate {
         invites,
@@ -194,45 +218,49 @@ pub async fn invites(
 }
 
 pub async fn create_invite(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     Form(form): Form<InviteForm>,
 ) -> Result<Response, AppError> {
-    let Some((current_user, _nav)) = invite_admin_context(&state, &jar).await? else {
+    let Some((current_user, _nav)) = invite_admin_context(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
     let note = normalize_note(form.note.as_deref());
-    let expires_at = Utc::now() + Duration::seconds(state.invite_expiration_seconds());
-    signup_invites::create_invite(
-        state.db(),
-        &new_invite_key(),
-        note.as_deref(),
-        current_user.id,
+    let expires_at = Timestamp::now()
+        .checked_add(Duration::from_secs(state.invite_expiration_seconds() as u64))
+        .map_err(laravel::Error::from)?;
+    create!(SignupInvite {
+        invite_key: Uuid::new_v4().simple().to_string(),
+        note,
+        created_by_user_id: current_user.id,
+        created_at: Timestamp::now(),
         expires_at,
-    )
+    })
     .await?;
 
     Ok(Redirect::to("/admin/invites?created=1").into_response())
 }
 
 pub async fn expire_invite(
-    State(state): State<AppState>,
     Path(invite_id): Path<Uuid>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some((_current_user, _nav)) = invite_admin_context(&state, &jar).await? else {
+    let Some((_current_user, _nav)) = invite_admin_context(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    signup_invites::revoke_invite(state.db(), invite_id).await?;
+    db::query!(
+        "update signup_invites set revoked_at = now() where id = {invite_id}
+         and revoked_at is null and used_at is null and expires_at > now()",
+    )
+    .update()
+    .await?;
 
     Ok(Redirect::to("/admin/invites?expired=1").into_response())
 }
 
-fn permission_options(active_permissions: &[Permission]) -> Vec<PermissionOptionView> {
-    let active_permissions = active_permissions.iter().copied().collect::<HashSet<_>>();
-
+fn permission_options(active_permissions: &PermissionSet) -> Vec<PermissionOptionView> {
     Permission::ALL
         .iter()
         .copied()
@@ -240,7 +268,7 @@ fn permission_options(active_permissions: &[Permission]) -> Vec<PermissionOption
             value: permission.as_str(),
             label: permission.label(),
             description: permission.description(),
-            checked: active_permissions.contains(&permission),
+            checked: active_permissions.contains(permission),
         })
         .collect()
 }
@@ -261,29 +289,11 @@ fn parse_permissions(values: &[String]) -> Result<Vec<Permission>, AppError> {
     Ok(permissions)
 }
 
-impl InviteView {
-    fn from_invite(invite: signup_invites::SignupInvite) -> Self {
-        Self {
-            id: invite.id,
-            link: format!("/signup?invite={}", invite.invite_key),
-            note: invite.note,
-            created_by: invite
-                .created_by_username
-                .unwrap_or_else(|| "Deleted user".to_owned()),
-            expires_at: invite.expires_at.format("%Y-%m-%d %H:%M UTC").to_string(),
-        }
-    }
-}
-
-async fn invite_admin_context(
-    state: &AppState,
-    jar: &PrivateCookieJar,
-) -> Result<Option<(User, NavView)>, AppError> {
-    let Some(current_user) = auth::current_user(state.db(), jar).await? else {
+async fn invite_admin_context(jar: &PrivateCookieJar) -> Result<Option<(User, NavView)>, AppError> {
+    let Some(current_user) = auth::current_user(jar).await? else {
         return Ok(None);
     };
-    let current_permissions =
-        user_permissions::permission_set_for_user(state.db(), current_user.id).await?;
+    let current_permissions = PermissionSet::for_user(current_user.id).await?;
     current_permissions.require(Permission::UserInvitesCreate)?;
     let nav = NavView::from_permissions(&current_permissions);
 
@@ -295,10 +305,6 @@ fn normalize_note(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-}
-
-fn new_invite_key() -> String {
-    Uuid::new_v4().simple().to_string()
 }
 
 #[cfg(test)]
