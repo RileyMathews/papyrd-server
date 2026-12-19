@@ -5,7 +5,7 @@ use axum::{
 };
 use laravel::{
     container::Inject,
-    db,
+    db::{self, col},
     http::{IntoResponse, Response},
 };
 use uuid::Uuid;
@@ -94,12 +94,17 @@ pub async fn show(
 
     let progress = match kosync_document_for_publication(&publication) {
         Some(document) => {
-            db::query!(
-                "select progress, percentage, device, device_id, updated_at from reading_progress
-                 where user_id = {user.id} and document = {document}",
-            )
-            .select_one_as::<ReadingProgress>()
-            .await?
+            db::table("reading_progress")
+                .select([
+                    "progress",
+                    "percentage",
+                    "device",
+                    "device_id",
+                    "updated_at",
+                ])
+                .filter(col("user_id").eq(user.id) & col("document").eq(document))
+                .first::<ReadingProgress>()
+                .await?
         }
         None => None,
     };
@@ -160,30 +165,24 @@ pub async fn delete(
     let permissions = PermissionSet::for_user(user.id).await?;
     permissions.require(Permission::PublicationDelete)?;
 
-    let asset_paths: Vec<String> = db::transaction(async |tx| {
-        let paths = db::query!(
-            tx,
-            "select storage_path from assets where publication_id = {publication_id}"
-        )
-        .select()
-        .await?
-        .into_iter()
-        .map(|row| row.try_get("storage_path"))
-        .collect::<laravel::Result<_>>()?;
-        let deleted = db::query!(tx, "delete from publications where id = {publication_id}")
+    let asset_paths = db::transaction(async |_| {
+        let paths = db::table("assets")
+            .filter(col("publication_id").eq(publication_id))
+            .pluck::<String>("storage_path")
+            .await?;
+        let deleted = db::table("publications")
+            .filter(col("id").eq(publication_id))
             .delete()
             .await?;
         if deleted == 0 {
             return Ok(Vec::new());
         }
-        db::query!(
-            tx,
-            "delete from contributors c where not exists (
-                select 1 from publication_contributors pc where pc.contributor_id = c.id
-            )",
-        )
-        .delete()
-        .await?;
+        let linked_publications = db::table("publication_contributors")
+            .filter(col("publication_contributors.contributor_id").eq(col("contributors.id")));
+        db::table("contributors")
+            .filter(!db::exists(linked_publications))
+            .delete()
+            .await?;
         Ok(paths)
     })
     .await?;

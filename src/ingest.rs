@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use laravel::db;
+use laravel::db::{self, col, values};
 use uuid::Uuid;
 
 use crate::{
@@ -31,12 +31,12 @@ pub async fn ingest_epub(
     let parsed =
         epub::parse_metadata(bytes).map_err(|error| IngestError::Invalid(error.to_string()))?;
 
-    if db::query!(
-        "select exists(select 1 from publications where source_identifier = {parsed.source_identifier})",
-    ).scalar()
+    if db::table("publications")
+        .filter(col("source_identifier").eq(&parsed.source_identifier))
+        .exists()
         .await
         .map_err(AppError::from)
-        .map_err(IngestError::App)?.unwrap_or(false)
+        .map_err(IngestError::App)?
     {
         return Err(IngestError::Duplicate);
     }
@@ -111,50 +111,51 @@ pub async fn ingest_epub(
 }
 
 async fn persist_publication(publication: &NewPublication) -> laravel::Result<()> {
-    db::transaction(async |tx| {
-        let sort_title = publication.title.to_lowercase();
-        db::query!(
-            tx,
-            "insert into publications (id, source_identifier, title, sort_title)
-             values ({publication.id}, {publication.source_identifier}, {publication.title}, {sort_title})",
-        )
-        .insert()
-        .await?;
+    db::transaction(async |_| {
+        db::table("publications")
+            .insert(values! {
+                id: publication.id,
+                source_identifier: &publication.source_identifier,
+                title: &publication.title,
+                sort_title: publication.title.to_lowercase(),
+            })
+            .await?;
 
         for (position, contributor) in publication.contributors.iter().enumerate() {
             let contributor_id = Uuid::new_v4();
-            db::query!(
-                tx,
-                "insert into contributors (id, name) values ({contributor_id}, {contributor.name})",
-            )
-            .insert()
-            .await?;
+            db::table("contributors")
+                .insert(values! { id: contributor_id, name: &contributor.name })
+                .await?;
 
-            let role = contributor.role.as_db_value();
-            let position = position as i32;
-            db::query!(
-                tx,
-                "insert into publication_contributors (publication_id, contributor_id, role, position)
-                 values ({publication.id}, {contributor_id}, {role}, {position})",
-            )
-            .insert()
-            .await?;
+            db::table("publication_contributors")
+                .insert(values! {
+                    publication_id: publication.id,
+                    contributor_id: contributor_id,
+                    role: contributor.role.as_db_value(),
+                    position: position as i32,
+                })
+                .await?;
         }
 
-        let assets = std::iter::once(("primary_epub", &publication.primary_asset))
-            .chain(publication.cover_asset.as_ref().map(|asset| ("cover_image", asset)));
+        let assets = std::iter::once(("primary_epub", &publication.primary_asset)).chain(
+            publication
+                .cover_asset
+                .as_ref()
+                .map(|asset| ("cover_image", asset)),
+        );
         for (kind, asset) in assets {
-            db::query!(
-                tx,
-                "insert into assets (
-                    id, publication_id, kind, storage_path, media_type, byte_size, partial_md5, original_filename
-                 ) values (
-                    {asset.id}, {publication.id}, {kind}, {asset.storage_path}, {asset.media_type},
-                    {asset.byte_size}, {asset.partial_md5}, {asset.original_filename}
-                 )",
-            )
-            .insert()
-            .await?;
+            db::table("assets")
+                .insert(values! {
+                    id: asset.id,
+                    publication_id: publication.id,
+                    kind: kind,
+                    storage_path: &asset.storage_path,
+                    media_type: &asset.media_type,
+                    byte_size: asset.byte_size,
+                    partial_md5: asset.partial_md5.as_deref(),
+                    original_filename: asset.original_filename.as_deref(),
+                })
+                .await?;
         }
         Ok(())
     })

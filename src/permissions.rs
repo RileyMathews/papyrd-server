@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use laravel::db::{self, Json, Transaction};
+use laravel::db::{self, col, values};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -66,41 +66,32 @@ pub struct PermissionSet {
 
 impl PermissionSet {
     pub async fn for_user(user_id: Uuid) -> laravel::Result<Self> {
-        let rows = db::query!(
-            "select permission::text as permission from user_permissions where user_id = {user_id}",
-        )
-        .select()
-        .await?;
-
-        let mut permissions = HashSet::new();
-        for row in rows {
-            let value: String = row.try_get("permission")?;
-            permissions.extend(Permission::parse(&value));
-        }
+        let permissions = db::table("user_permissions")
+            .filter(col("user_id").eq(user_id))
+            .pluck::<String>("permission")
+            .await?
+            .iter()
+            .filter_map(|value| Permission::parse(value))
+            .collect();
         Ok(Self { permissions })
     }
 
     pub async fn grant(
-        tx: &mut Transaction<'_>,
         user_id: Uuid,
         permissions: &[Permission],
         granted_by_user_id: Uuid,
     ) -> laravel::Result<()> {
-        let values = Json(
-            permissions
-                .iter()
-                .map(|permission| permission.as_str())
-                .collect::<Vec<_>>(),
-        );
-        db::query!(
-            tx,
-            "insert into user_permissions (user_id, permission, granted_by_user_id)
-             select {user_id}, permissions.permission::permission, {granted_by_user_id}
-             from jsonb_array_elements_text({values}::jsonb) as permissions(permission)
-             on conflict do nothing",
-        )
-        .insert()
-        .await?;
+        let rows: Vec<_> = permissions
+            .iter()
+            .map(|permission| {
+                values! {
+                    user_id: user_id,
+                    permission: permission.as_str(),
+                    granted_by_user_id: granted_by_user_id,
+                }
+            })
+            .collect();
+        db::table("user_permissions").insert_or_ignore(rows).await?;
         Ok(())
     }
 

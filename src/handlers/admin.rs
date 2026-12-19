@@ -8,7 +8,7 @@ use axum::{
 use axum_extra::extract::{Form, PrivateCookieJar};
 use laravel::{
     container::Inject,
-    db,
+    db::{self, col, values},
     http::{IntoResponse, Response},
     model::create,
     time::{Dates, Timestamp},
@@ -158,14 +158,17 @@ pub async fn update_permissions(
         return Ok(Redirect::to("/admin/users").into_response());
     };
     let permissions = parse_permissions(&form.permissions)?;
-    db::transaction(async |tx| {
-        db::query!(tx, "select id from users where id = {user_id} for update")
-            .select_one()
+    db::transaction(async |_| {
+        db::table("users")
+            .filter(col("id").eq(user_id))
+            .lock_for_update()
+            .value::<Uuid>("id")
             .await?;
-        db::query!(tx, "delete from user_permissions where user_id = {user_id}")
+        db::table("user_permissions")
+            .filter(col("user_id").eq(user_id))
             .delete()
             .await?;
-        PermissionSet::grant(tx, user_id, &permissions, current_user.id).await
+        PermissionSet::grant(user_id, &permissions, current_user.id).await
     })
     .await?;
 
@@ -181,28 +184,31 @@ pub async fn invites(
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let rows = db::query!(
-        "select invites.id, invites.invite_key, invites.note, invites.expires_at, users.username
-         from signup_invites invites left join users on users.id = invites.created_by_user_id
-         where invites.revoked_at is null and invites.used_at is null and invites.expires_at > now()
-         order by invites.created_at desc",
-    )
-    .select()
-    .await?;
-    let mut invites = Vec::with_capacity(rows.len());
-    for row in rows {
-        let key: String = row.try_get("invite_key")?;
-        let expires_at: Timestamp = row.try_get("expires_at")?;
-        invites.push(InviteView {
-            id: row.try_get("id")?,
+    let rows = SignupInvite::open()
+        .left_join(
+            "users",
+            col("users.id").eq(col("signup_invites.created_by_user_id")),
+        )
+        .select([
+            "signup_invites.id",
+            "signup_invites.invite_key",
+            "signup_invites.note",
+            "signup_invites.expires_at",
+            "users.username",
+        ])
+        .order_by(col("signup_invites.created_at").desc())
+        .get::<(Uuid, String, Option<String>, Timestamp, Option<String>)>()
+        .await?;
+    let invites: Vec<_> = rows
+        .into_iter()
+        .map(|(id, key, note, expires_at, username)| InviteView {
+            id,
             link: format!("/signup?invite={key}"),
-            note: row.try_get("note")?,
-            created_by: row
-                .try_get::<Option<String>>("username")?
-                .unwrap_or_else(|| "Deleted user".to_owned()),
+            note,
+            created_by: username.unwrap_or_else(|| "Deleted user".to_owned()),
             expires_at: expires_at.strftime("%Y-%m-%d %H:%M UTC").to_string(),
-        });
-    }
+        })
+        .collect();
     let has_invites = !invites.is_empty();
     let html = AdminInvitesTemplate {
         invites,
@@ -250,12 +256,10 @@ pub async fn expire_invite(
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    db::query!(
-        "update signup_invites set revoked_at = now() where id = {invite_id}
-         and revoked_at is null and used_at is null and expires_at > now()",
-    )
-    .update()
-    .await?;
+    SignupInvite::open()
+        .filter(col("id").eq(invite_id))
+        .update(values! { revoked_at: db::raw!("now()") })
+        .await?;
 
     Ok(Redirect::to("/admin/invites?expired=1").into_response())
 }

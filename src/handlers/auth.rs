@@ -6,7 +6,7 @@ use axum::{
 };
 use laravel::{
     container::Inject,
-    db,
+    db::{self, col, values},
     http::{IntoResponse, Response, StatusCode},
     model::create,
 };
@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::{
     auth::{self, SessionJar},
     error::AppError,
-    models::user::User,
+    models::{signup_invite::SignupInvite, user::User},
     permissions::{Permission, PermissionSet},
     state::AppState,
 };
@@ -169,36 +169,49 @@ pub async fn signup(
     let password_hash = auth::hash_password(password)?;
     let kosync_userkey_hash = auth::hash_kosync_userkey(&auth::kosync_userkey(password))?;
     let mut tx = db::begin().await?;
-    let created_result = tx.scope(async |tx| {
-        let initial_setup = if signup_availability.initial_setup {
-            // Serialize first-user setup so two simultaneous signups can't both gain admin access.
-            tx.query("lock table users in share row exclusive mode").statement().await?;
-            !User::query().exists().await?
-        } else {
-            false
-        };
-        if signup_availability.initial_setup && !initial_setup && state.disable_signup_after_first_user() {
-            return Ok(None);
-        }
-
-        let user = create!(User { username, normalized_username, password_hash, kosync_userkey_hash }).await?;
-        let user_id = user.id;
-        if initial_setup {
-            PermissionSet::grant(tx, user_id, &Permission::ALL, user_id).await?;
-        } else if let Some(key) = invite_key.as_deref().filter(|_| signup_availability.invite_unlocked) {
-            let affected = db::query!(
-                tx,
-                "update signup_invites set used_at = now(), used_by_user_id = {user_id}
-                 where invite_key = {key} and revoked_at is null and used_at is null and expires_at > now()",
-            )
-            .update()
-            .await?;
-            if affected == 0 {
+    let created_result = tx
+        .scope(async |tx| {
+            let initial_setup = if signup_availability.initial_setup {
+                // Serialize first-user setup so two simultaneous signups can't both gain admin access.
+                tx.query("lock table users in share row exclusive mode")
+                    .statement()
+                    .await?;
+                !User::query().exists().await?
+            } else {
+                false
+            };
+            if signup_availability.initial_setup
+                && !initial_setup
+                && state.disable_signup_after_first_user()
+            {
                 return Ok(None);
             }
-        }
-        Ok(Some(user))
-    }).await;
+
+            let user = create!(User {
+                username,
+                normalized_username,
+                password_hash,
+                kosync_userkey_hash
+            })
+            .await?;
+            let user_id = user.id;
+            if initial_setup {
+                PermissionSet::grant(user_id, &Permission::ALL, user_id).await?;
+            } else if let Some(key) = invite_key
+                .as_deref()
+                .filter(|_| signup_availability.invite_unlocked)
+            {
+                let affected = SignupInvite::open()
+                    .filter(col("invite_key").eq(key))
+                    .update(values! { used_at: db::raw!("now()"), used_by_user_id: user_id })
+                    .await?;
+                if affected == 0 {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(user))
+        })
+        .await;
 
     let created = match created_result {
         Ok(Some(created)) => {
@@ -326,13 +339,12 @@ async fn signup_availability(
     let signup_limited = state.disable_signup_after_first_user() && has_users;
     let invite_unlocked = if signup_limited {
         match invite_key {
-            Some(invite_key) => db::query!(
-                "select exists(select 1 from signup_invites where invite_key = {invite_key}
-                 and revoked_at is null and used_at is null and expires_at > now())",
-            )
-            .scalar()
-            .await?
-            .unwrap_or(false),
+            Some(invite_key) => {
+                SignupInvite::open()
+                    .filter(col("invite_key").eq(invite_key))
+                    .exists()
+                    .await?
+            }
             None => false,
         }
     } else {

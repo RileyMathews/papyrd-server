@@ -231,10 +231,24 @@ def exercise_http(env, directory):
         key = re.search(rb"/signup\?invite=([0-9a-f]{32})", body)[1].decode()
         request(port, "POST", "/signup", 303, f"username=Guest&password=UpgradeTest&invite={key}", form)
         request(port, "POST", "/signup", 403, f"username=Replay&password=UpgradeTest&invite={key}", form)
+
+        request(port, "POST", "/admin/invites", 303, "note=Revoke+this+invite", cookie | form)
+        invite_id, revoked_key = sql(url, """
+            select id, invite_key from signup_invites where note = 'Revoke this invite'
+        """).split("|")
+        request(port, "POST", f"/admin/invites/{invite_id}/expire", 303, headers=cookie)
+        assert sql(url, f"select revoked_at is not null from signup_invites where id = '{invite_id}'") == "t"
+        _, body = request(port, "GET", "/admin/invites", 200, headers=cookie)
+        assert revoked_key.encode() not in body
+        request(port, "POST", "/signup", 403,
+                f"username=Revoked&password=UpgradeTest&invite={revoked_key}", form)
+
         guest = sql(url, "select id from users where normalized_username = 'guest'")
         request(port, "POST", f"/admin/users/{guest}/permissions", 303,
                 "permissions=publication.upload", cookie | form)
         assert sql(url, f"select permission from user_permissions where user_id = '{guest}'") == "publication.upload"
+        request(port, "POST", f"/admin/users/{guest}/permissions", 303, "", cookie | form)
+        assert sql(url, f"select count(*) from user_permissions where user_id = '{guest}'") == "0"
 
         boundary = "papyrd-test-boundary"
         book = epub("upload")
@@ -260,8 +274,11 @@ def exercise_http(env, directory):
         headers, body = request(port, "GET", f"/books/{pub_id}/download", 200, headers=basic)
         assert body == book and headers["Content-Type"] == "application/epub+zip"
         assert headers["Content-Disposition"] == 'attachment; filename="Book.epub"'
+        asset_paths = sql(url, "select storage_path from assets").splitlines()
         request(port, "POST", f"/books/{pub_id}/delete", 303, headers=cookie)
         assert sql(url, "select count(*) from publications") == "0"
+        assert sql(url, "select count(*) from contributors") == "0"
+        assert all(not (directory / "storage" / "media" / path).exists() for path in asset_paths)
     print("HTTP contracts: session, invites, permissions, upload, downloads, OPDS v1/v2 and Kosync")
 
 

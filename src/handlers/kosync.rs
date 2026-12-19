@@ -1,6 +1,6 @@
 use axum::{Json, body::Body, extract::Path};
 use laravel::{
-    db,
+    db::{self, col},
     http::{HeaderMap, HeaderValue, Response, StatusCode, header},
     time::Timestamp,
 };
@@ -150,12 +150,17 @@ pub async fn get_progress(
         );
     }
 
-    let Some(progress) = db::query!(
-        "select progress, percentage, device, device_id, updated_at from reading_progress
-         where user_id = {user.id} and document = {document}",
-    )
-    .select_one_as::<ReadingProgress>()
-    .await?
+    let Some(progress) = db::table("reading_progress")
+        .select([
+            "progress",
+            "percentage",
+            "device",
+            "device_id",
+            "updated_at",
+        ])
+        .filter(col("user_id").eq(user.id) & col("document").eq(&document))
+        .first::<ReadingProgress>()
+        .await?
     else {
         return kosync_json_response(StatusCode::OK, &EmptyResponse {});
     };

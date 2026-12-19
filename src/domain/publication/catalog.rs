@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use laravel::{
     Error,
-    db::{self, Json, Row},
+    db::{self, Json, Row, col},
     time::Timestamp,
 };
 
@@ -64,17 +64,14 @@ pub async fn list_authors() -> laravel::Result<Vec<AuthorSummary>> {
 }
 
 pub async fn find_author_name(author_key: &str) -> laravel::Result<Option<String>> {
-    let name = db::query!(
-        r#"
-        select min(c.name)
-        from contributors c
-        join publication_contributors pc on pc.contributor_id = c.id
-        where pc.role = 'author' and lower(c.name) = {author_key}
-        "#,
-    )
-    .scalar::<Option<String>>()
-    .await?;
-    Ok(name.flatten())
+    db::table("contributors as c")
+        .join(
+            "publication_contributors as pc",
+            col("pc.contributor_id").eq(col("c.id")),
+        )
+        .filter(col("pc.role").eq("author") & db::raw!("lower(c.name) = {author_key}"))
+        .min("c.name")
+        .await
 }
 
 pub async fn list_opds_publications(
@@ -86,10 +83,7 @@ pub async fn list_opds_publications(
     let page = clamp_page(page);
     let offset = (page - 1).saturating_mul(per_page);
 
-    let total_items = db::query!("select count(*) from publications")
-        .scalar()
-        .await?
-        .unwrap_or(0);
+    let total_items = i64::try_from(db::table("publications").count().await?)?;
 
     let rows = match order {
         PublicationOrder::Title => {
@@ -162,18 +156,20 @@ pub async fn list_opds_publications_by_author(
     let page = clamp_page(page);
     let offset = (page - 1).saturating_mul(per_page);
 
-    let total_items = db::query!(
-        r#"
-        select count(distinct p.id)
-        from publications p
-        join publication_contributors pc_author on pc_author.publication_id = p.id and pc_author.role = 'author'
-        join contributors c_author on c_author.id = pc_author.contributor_id
-        where lower(c_author.name) = {author_key}
-        "#,
-    )
-    .scalar()
-    .await?
-    .unwrap_or(0);
+    let total_items = db::table("publications as p")
+        .join(
+            "publication_contributors as pc",
+            col("pc.publication_id").eq(col("p.id")) & col("pc.role").eq("author"),
+        )
+        .join(
+            "contributors as c",
+            col("c.id").eq(col("pc.contributor_id")),
+        )
+        .filter(db::raw!("lower(c.name) = {author_key}"))
+        .select([col("p.id").count_distinct().alias("total")])
+        .value::<i64>("total")
+        .await?
+        .unwrap_or(0);
 
     let rows = db::query!(
         r#"
@@ -239,29 +235,26 @@ pub async fn find_publication_by_id(
         return Ok(None);
     };
 
-    let contributor_rows = db::query!(
-        r#"
-        select c.name, pc.role
-        from publication_contributors pc
-        join contributors c on c.id = pc.contributor_id
-        where pc.publication_id = {publication_id}
-        order by pc.position nulls last, c.name
-        "#,
-    )
-    .select()
-    .await?;
+    let contributor_rows = db::table("publication_contributors as pc")
+        .join(
+            "contributors as c",
+            col("c.id").eq(col("pc.contributor_id")),
+        )
+        .select(["c.name", "pc.role"])
+        .filter(col("pc.publication_id").eq(publication_id))
+        .order_by(col("pc.position").asc())
+        .order_by(col("c.name").asc())
+        .get::<(String, String)>()
+        .await?;
 
     let title: String = row.try_get("title")?;
     let contributors = contributor_rows
         .into_iter()
-        .map(|row| {
-            let role: String = row.try_get("role")?;
-            Ok(Contributor {
-                name: row.try_get("name")?,
-                role: ContributorRole::from_db_value(&role),
-            })
+        .map(|(name, role)| Contributor {
+            name,
+            role: ContributorRole::from_db_value(&role),
         })
-        .collect::<laravel::Result<_>>()?;
+        .collect();
 
     Ok(Some(PublicationDetail {
         id: row.try_get("id")?,
