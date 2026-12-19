@@ -52,7 +52,7 @@ services:
   papyrd-ingest: # OPTIONAL only use if you want to use the ingest directory
     image: ghcr.io/rileymathews/papyrd-server:latest
     restart: unless-stopped
-    command: ["/app/ingest"]
+    entrypoint: ["/usr/local/bin/ingest"]
     environment:
       DATABASE_URL: postgres://papyrd:change-me@postgres:5432/papyrd
       PAPYRD_SESSION_SECRET: change-this-to-a-long-random-string
@@ -91,7 +91,7 @@ process the files and add the required metadata to the database before copying t
 
 ## Upgrading
 
-Replace the Papyrd images and restart the services with the same `DATABASE_URL`, session secret, and volumes. By default the web container waits for PostgreSQL, applies any pending migrations, and only then starts serving. The optional ingest worker waits for the same migrations before processing its inbox. The `command: ["/app/ingest"]` example continues to work; `entrypoint: ["/usr/local/bin/ingest"]` starts the worker directly.
+Replace the Papyrd images and restart the services with the same `DATABASE_URL`, session secret, and volumes. By default the web container waits for PostgreSQL, applies any pending migrations, and only then starts serving. The optional ingest worker waits for the same migrations before processing its inbox. Existing Compose files using `command: ["/app/ingest"]` continue to work.
 
 For multiple web replicas, run `/usr/local/bin/papyrd migrate --force` once before the rollout and set the web services' `entrypoint: ["/usr/local/bin/papyrd"]` to skip the automatic migration step. The `papyrd` binary also starts without migrating when run directly.
 
