@@ -1,3 +1,4 @@
+pub mod app;
 pub mod auth;
 pub mod config;
 pub mod domain;
@@ -6,6 +7,7 @@ pub mod error;
 pub mod handlers;
 pub mod ingest;
 pub mod kosync_hash;
+mod legacy;
 pub mod permissions;
 pub mod repositories;
 pub mod state;

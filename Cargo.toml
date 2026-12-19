@@ -12,6 +12,8 @@ axum = { version = "0.8.9", features = ["multipart"] }
 axum-extra = { version = "0.12.6", features = ["cookie-private", "form"] }
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database-postgres"] }
+laravel_database = { package = "laravel-rust-database", version = "=0.4.0" }
 quick-xml = "0.42"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

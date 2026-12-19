@@ -1,8 +1,21 @@
-use papyrd::{config::Config, state, web};
+use std::process::ExitCode;
+
+use papyrd::{app, config::Config, state, web};
 use tracing::info;
 
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("migrate" | "migrate:status")
+    ) {
+        return Ok(app::configure()?.run());
+    }
+    serve()?;
+    Ok(ExitCode::SUCCESS)
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
 
     let config = Config::from_env()?;
