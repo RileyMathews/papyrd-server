@@ -8,10 +8,10 @@ case "${1:-}" in
         exec /usr/local/bin/ingest "$@"
         ;;
     migrate|migrate:status)
-        exec /usr/local/bin/papyrd "$@"
+        exec /app/papyrd "$@"
         ;;
 esac
 
-/usr/local/bin/papyrd db:wait
-/usr/local/bin/papyrd migrate --force
-exec /usr/local/bin/papyrd "$@"
+/app/papyrd db:wait
+/app/papyrd migrate --force
+exec /app/papyrd "$@"

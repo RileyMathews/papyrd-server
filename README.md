@@ -52,7 +52,7 @@ services:
   papyrd-ingest: # OPTIONAL only use if you want to use the ingest directory
     image: ghcr.io/rileymathews/papyrd-server:latest
     restart: unless-stopped
-    entrypoint: ["/usr/local/bin/ingest"]
+    command: ["/app/ingest"]
     environment:
       DATABASE_URL: postgres://papyrd:change-me@postgres:5432/papyrd
       PAPYRD_SESSION_SECRET: change-this-to-a-long-random-string
@@ -88,14 +88,6 @@ volumes:
 
 The ingest container here is completely optional. If running you can drop epub files into the ingest directory via whichever method you have available to you (cp, rsync, scp etc...) and the ingest container will
 process the files and add the required metadata to the database before copying the file over to the primary storage directory.
-
-## Upgrading
-
-Replace the Papyrd images and restart the services with the same `DATABASE_URL`, session secret, and volumes. By default the web container waits for PostgreSQL, applies any pending migrations, and only then starts serving. The optional ingest worker waits for the same migrations before processing its inbox. Existing Compose files using `command: ["/app/ingest"]` continue to work.
-
-For multiple web replicas, run `/usr/local/bin/papyrd migrate --force` once before the rollout and set the web services' `entrypoint: ["/usr/local/bin/papyrd"]` to skip the automatic migration step. The `papyrd` binary also starts without migrating when run directly.
-
-For future upgrades that change the schema incompatibly, stop the previous ingest worker before migrating. The legacy `_sqlx_migrations` history is retained as it was at upgrade time.
 
 # OPDS
 The OPDS v2 entrypoint for your server will be at the `/opds` path. So for example if your server is live at

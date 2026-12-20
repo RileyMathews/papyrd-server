@@ -23,10 +23,9 @@ RUN apk add --no-cache ca-certificates \
     && addgroup -S -g 65532 nonroot \
     && adduser -S -D -H -u 65532 -G nonroot nonroot \
     && mkdir -p /app/storage /app/ingest \
-    && chown nonroot:nonroot /app/storage /app/ingest \
-    && ln -s /usr/local/bin/papyrd /app/papyrd
+    && chown nonroot:nonroot /app/storage /app/ingest
 
-COPY --from=builder /app/target/release/papyrd /usr/local/bin/papyrd
+COPY --from=builder /app/target/release/papyrd /app/papyrd
 COPY --from=builder /app/target/release/ingest /usr/local/bin/ingest
 COPY public ./public
 COPY --chmod=755 web-entrypoint.sh /usr/local/bin/web-entrypoint.sh
