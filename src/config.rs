@@ -3,6 +3,8 @@ use std::{env, net::SocketAddr, path::PathBuf};
 use axum_extra::extract::cookie::Key;
 use sha2::{Digest, Sha512};
 
+pub(crate) mod postgres;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub bind_address: SocketAddr,
@@ -66,6 +68,8 @@ impl Config {
 pub enum ConfigError {
     #[error("missing required DATABASE_URL environment variable")]
     MissingDatabaseUrl,
+    #[error("invalid PostgreSQL DATABASE_URL")]
+    InvalidDatabaseUrl,
     #[error("missing required PAPYRD_SESSION_SECRET environment variable")]
     MissingSessionSecret,
     #[error("invalid PAPYRD_BIND_ADDRESS")]

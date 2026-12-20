@@ -2,11 +2,12 @@ FROM rust:1-bookworm AS builder
 
 WORKDIR /app
 
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY templates ./templates
 COPY static ./static
 COPY migrations ./migrations
+COPY database/migrations ./database/migrations
 
 RUN cargo build --release --locked --bins
 RUN mkdir -p /tmp/runtime/storage
