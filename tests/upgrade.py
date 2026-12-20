@@ -200,6 +200,7 @@ def exercise_http(env, directory):
         request(port, "GET", "/", 303)
         headers, _ = request(port, "POST", "/signup", 303, "username=Reader&password=UpgradeTest", form)
         cookie = {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+        request(port, "POST", "/signin", 303, "username=Reader&password=UpgradeTest", form)
         request(port, "GET", "/books", 200, headers=cookie)
         request(port, "GET", "/admin/users", 200, headers=cookie)
         request(port, "GET", "/authors", 200, headers=cookie)
@@ -224,6 +225,36 @@ def exercise_http(env, directory):
             }), sync)
         _, body = request(port, "GET", "/syncs/progress/test-document", 200, headers=sync)
         assert json.loads(body)["progress"] == "page-2"
+        assert sql(url, """
+            select password_hash like '$argon2%' and kosync_userkey_hash like '$argon2%'
+            from users where normalized_username = 'reader'
+        """) == "t"
+
+        # Seed the next release's hash format without enabling it on signup.
+        sql(url, """
+            insert into users (username, normalized_username, password_hash, kosync_userkey_hash)
+            values ('BcryptReader', 'bcryptreader',
+                    crypt(repeat('b', 72), gen_salt('bf', 4)),
+                    crypt(md5(repeat('b', 72)), gen_salt('bf', 4)))
+        """)
+        bcrypt_password = "b" * 72
+        request(port, "POST", "/signin", 303, urlencode({
+            "username": "BcryptReader", "password": bcrypt_password,
+        }), form)
+        headers, _ = request(port, "POST", "/signin", 200, urlencode({
+            "username": "BcryptReader", "password": bcrypt_password + "extra",
+        }), form)
+        assert headers["Set-Cookie"] is None
+        bcrypt_basic = base64.b64encode(f"BcryptReader:{bcrypt_password}".encode()).decode()
+        request(port, "GET", "/opds", 200, headers={"Authorization": f"Basic {bcrypt_basic}"})
+        request(port, "GET", "/users/auth", 200, headers={
+            "X-Auth-User": "BcryptReader",
+            "X-Auth-Key": hashlib.md5(bcrypt_password.encode()).hexdigest(),
+        })
+        request(port, "GET", "/users/auth", 401, headers={
+            "X-Auth-User": "BcryptReader",
+            "X-Auth-Key": hashlib.md5(b"incorrect").hexdigest(),
+        })
 
         request(port, "POST", "/admin/invites", 303, "note=Upgrade+invite", cookie | form)
         _, body = request(port, "GET", "/admin/invites", 200, headers=cookie)

@@ -5,7 +5,7 @@ use argon2::{
 use axum::{extract::FromRequestParts, http::request::Parts};
 use axum_extra::extract::cookie::{Cookie, PrivateCookieJar, SameSite};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use laravel::{container::Inject, http::HeaderValue};
+use laravel::{container::Inject, hash, http::HeaderValue};
 use uuid::Uuid;
 
 use crate::{error::AppError, models::user::User, state::AppState};
@@ -38,13 +38,20 @@ pub fn normalize_username(input: &str) -> Option<String> {
 }
 
 pub fn hash_password(password: &str) -> Result<String, AppError> {
+    // Keep writing Argon2 until deployments can read both formats.
     Argon2::default()
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
         .map_err(|_| AppError::PasswordHash)
 }
 
-pub fn verify_password(password: &str, password_hash: &str) -> Result<bool, AppError> {
+pub async fn verify_password(password: &str, password_hash: &str) -> Result<bool, AppError> {
+    if matches!(password_hash.get(..4), Some("$2a$" | "$2b$" | "$2y$")) {
+        // Laravel follows bcrypt's truncation rule; never authenticate a longer input by its prefix.
+        return Ok(password.len() <= hash::MAX_PASSWORD_BYTES
+            && hash::check(password, password_hash).await);
+    }
+
     let parsed_hash = PasswordHash::new(password_hash).map_err(|_| AppError::PasswordHash)?;
 
     Ok(Argon2::default()
@@ -58,10 +65,6 @@ pub fn kosync_userkey(password: &str) -> String {
 
 pub fn hash_kosync_userkey(userkey: &str) -> Result<String, AppError> {
     hash_password(userkey)
-}
-
-pub fn verify_kosync_userkey(userkey: &str, userkey_hash: &str) -> Result<bool, AppError> {
-    verify_password(userkey, userkey_hash)
 }
 
 pub fn sign_in_jar(jar: PrivateCookieJar, user_id: Uuid, secure: bool) -> PrivateCookieJar {
@@ -135,7 +138,7 @@ pub async fn basic_auth_user(
         return Ok(None);
     };
 
-    if !verify_password(password, &user.password_hash)? {
+    if !verify_password(password, &user.password_hash).await? {
         return Ok(None);
     }
 
@@ -171,7 +174,7 @@ pub async fn kosync_auth_user(
         return Ok(None);
     };
 
-    if !verify_kosync_userkey(userkey, userkey_hash)? {
+    if !verify_password(userkey, userkey_hash).await? {
         return Ok(None);
     }
 
@@ -188,7 +191,7 @@ fn looks_like_kosync_userkey(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::kosync_userkey;
+    use super::{hash_password, kosync_userkey, verify_password};
 
     #[test]
     fn kosync_userkey_matches_md5_hex() {
@@ -196,5 +199,13 @@ mod tests {
             kosync_userkey("password"),
             "5f4dcc3b5aa765d61d8327deb882cf99"
         );
+    }
+
+    #[tokio::test]
+    async fn argon2_still_verifies_passwords_longer_than_bcrypt_supports() {
+        let password = "x".repeat(73);
+        let hash = hash_password(&password).unwrap();
+        assert!(verify_password(&password, &hash).await.unwrap());
+        assert!(!verify_password(&password[..72], &hash).await.unwrap());
     }
 }

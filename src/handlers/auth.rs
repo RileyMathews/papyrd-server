@@ -312,7 +312,7 @@ pub async fn signin(
         return Ok(Html(html).into_response());
     };
 
-    if !auth::verify_password(password, &user.password_hash)? {
+    if !auth::verify_password(password, &user.password_hash).await? {
         let html = SigninTemplate {
             username,
             error: Some("Invalid username or password."),
