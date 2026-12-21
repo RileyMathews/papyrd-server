@@ -2,15 +2,32 @@ use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
-use axum::http::HeaderValue;
+use axum::{
+    extract::FromRequestParts,
+    http::{HeaderValue, request::Parts},
+};
 use axum_extra::extract::cookie::{Cookie, PrivateCookieJar, SameSite};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{domain::user::User, error::AppError, repositories::users};
+use crate::{domain::user::User, error::AppError, repositories::users, state::AppState};
 
 const SESSION_COOKIE_NAME: &str = "papyrd_session";
+
+pub struct SessionJar(pub PrivateCookieJar);
+
+impl<S: Send + Sync> FromRequestParts<S> for SessionJar {
+    type Rejection = laravel::Error;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> laravel::Result<Self> {
+        let app = laravel::container::Inject::<AppState>::from_request_parts(parts, state).await?;
+        Ok(Self(PrivateCookieJar::from_headers(
+            &parts.headers,
+            app.session_key(),
+        )))
+    }
+}
 
 pub fn normalize_username(input: &str) -> Option<String> {
     let trimmed = input.trim();

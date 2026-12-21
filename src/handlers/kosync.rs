@@ -1,8 +1,9 @@
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::Path,
     http::{HeaderMap, HeaderValue, Response, StatusCode, header},
 };
+use laravel::container::Inject;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -79,10 +80,13 @@ pub async fn register() -> Result<Response<axum::body::Body>, AppError> {
 }
 
 pub async fn authorize(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
 ) -> Result<Response<axum::body::Body>, AppError> {
-    if require_kosync_user(state, &headers).await?.is_none() {
+    if require_kosync_user((*state).clone(), &headers)
+        .await?
+        .is_none()
+    {
         return kosync_unauthorized_response();
     }
 
@@ -90,11 +94,11 @@ pub async fn authorize(
 }
 
 pub async fn update_progress(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Json(request): Json<UpdateProgressRequest>,
 ) -> Result<Response<axum::body::Body>, AppError> {
-    let Some(user) = require_kosync_user(state.clone(), &headers).await? else {
+    let Some(user) = require_kosync_user((*state).clone(), &headers).await? else {
         return kosync_unauthorized_response();
     };
 
@@ -142,11 +146,11 @@ pub async fn update_progress(
 }
 
 pub async fn get_progress(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Path(document): Path<String>,
 ) -> Result<Response<axum::body::Body>, AppError> {
-    let Some(user) = require_kosync_user(state.clone(), &headers).await? else {
+    let Some(user) = require_kosync_user((*state).clone(), &headers).await? else {
         return kosync_unauthorized_response();
     };
 

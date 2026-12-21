@@ -1,11 +1,12 @@
 use askama::{Template, filters::urlencode};
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
+use laravel::container::Inject;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -72,7 +73,7 @@ struct EntryTemplate {
     thumbnail_rel: &'static str,
 }
 
-pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
+pub async fn root(state: Inject<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
     require_basic_auth(state.db(), &headers).await?;
 
     let updated_at = Utc::now();
@@ -114,7 +115,7 @@ pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> Result<R
 }
 
 pub async fn publications_feed(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, AppError> {
@@ -163,7 +164,7 @@ pub async fn publications_feed(
 }
 
 pub async fn recent_publications_feed(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, AppError> {
@@ -213,7 +214,7 @@ pub async fn recent_publications_feed(
 }
 
 pub async fn authors_feed(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     require_basic_auth(state.db(), &headers).await?;
@@ -253,7 +254,7 @@ pub async fn authors_feed(
 }
 
 pub async fn author_publications_feed(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Path(author_key): Path<String>,
     Query(params): Query<PaginationParams>,
@@ -308,7 +309,7 @@ pub async fn author_publications_feed(
 }
 
 pub async fn publication_document(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Path(publication_id): Path<Uuid>,
 ) -> Result<Response, AppError> {

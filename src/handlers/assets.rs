@@ -2,21 +2,27 @@ use std::path::{Component, Path, PathBuf};
 
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, State},
+    extract::Path as AxumPath,
     http::HeaderMap,
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::PrivateCookieJar;
+use laravel::container::Inject;
 use uuid::Uuid;
 
-use crate::{auth, error::AppError, repositories::publications, state::AppState};
+use crate::{
+    auth::{self, SessionJar},
+    error::AppError,
+    repositories::publications,
+    state::AppState,
+};
 
 pub async fn download_epub(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     AxumPath(publication_id): AxumPath<Uuid>,
     headers: HeaderMap,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some(_user) = authenticated_user(state.db(), &jar, &headers).await? else {
         return Ok(Redirect::to("/signin").into_response());
@@ -61,10 +67,10 @@ pub async fn download_epub(
 }
 
 pub async fn cover_image(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     AxumPath(publication_id): AxumPath<Uuid>,
     headers: HeaderMap,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some(_user) = authenticated_user(state.db(), &jar, &headers).await? else {
         return Ok(Redirect::to("/signin").into_response());

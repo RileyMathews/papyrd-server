@@ -1,13 +1,13 @@
 use askama::Template;
 use axum::{
     body::Bytes,
-    extract::{Multipart, State},
+    extract::Multipart,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use axum_extra::extract::PrivateCookieJar;
+use laravel::container::Inject;
 
 use crate::{
-    auth,
+    auth::{self, SessionJar},
     error::AppError,
     handlers::nav::NavView,
     ingest::{self, IngestError},
@@ -43,8 +43,8 @@ struct UploadResult {
 }
 
 pub async fn upload_form(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some(user) = auth::current_user(state.db(), &jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
@@ -57,8 +57,8 @@ pub async fn upload_form(
 }
 
 pub async fn upload(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     mut multipart: Multipart,
 ) -> Result<Response, AppError> {
     let Some(user) = auth::current_user(state.db(), &jar).await? else {
