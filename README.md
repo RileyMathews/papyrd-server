@@ -89,10 +89,6 @@ volumes:
 The ingest container here is completely optional. If running you can drop epub files into the ingest directory via whichever method you have available to you (cp, rsync, scp etc...) and the ingest container will
 process the files and add the required metadata to the database before copying the file over to the primary storage directory.
 
-## Upgrading from an older release
-
-If you are running a release older than `1.0.0`, start `1.0.0` against your existing database first and let it finish its migrations. Back up the database before upgrading to a release that uses Laravel migrations. The upgrade removes the old SQLx migration history; to roll back to `1.0.0`, restore the pre-upgrade database backup.
-
 # OPDS
 The OPDS v2 entrypoint for your server will be at the `/opds` path. So for example if your server is live at
 `https://papyrd.mydomain.com` then you should use `https://papyrd.mydomain.com/opds` in your client configurations.
