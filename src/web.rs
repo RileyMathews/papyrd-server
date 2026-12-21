@@ -1,19 +1,10 @@
-use axum::{
-    Router,
-    extract::DefaultBodyLimit,
-    http::{Method, header},
-};
+use axum::extract::DefaultBodyLimit;
 use laravel::http::{
     MiddlewareConfig, layer,
     middleware::{
-        ConvertEmptyStringsToNull, HandleCors, LimitBody, LimitUploads, SecurityHeaders,
-        SpoofMethods, Timeout, TrimStrings, TrustHosts,
+        ConvertEmptyStringsToNull, LimitBody, LimitUploads, SecurityHeaders, SpoofMethods, Timeout,
+        TrimStrings, TrustHosts,
     },
-};
-use tower_http::{
-    cors::{Any, CorsLayer},
-    services::ServeDir,
-    trace::TraceLayer,
 };
 
 use crate::handlers;
@@ -90,33 +81,11 @@ pub fn laravel_routes(routes: &mut laravel::routing::Router) {
 pub fn middleware(middleware: &mut MiddlewareConfig) {
     middleware
         .remove::<TrustHosts>()
-        .remove::<HandleCors>()
         .remove::<SpoofMethods>()
         .remove::<SecurityHeaders>()
         .remove::<TrimStrings>()
         .remove::<ConvertEmptyStringsToNull>()
         .append(Timeout::none());
-}
-
-pub fn app(laravel: Router) -> Router {
-    Router::new()
-        .nest_service("/static", ServeDir::new("static"))
-        .fallback_service(laravel)
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_headers([header::ACCEPT, header::AUTHORIZATION, header::CONTENT_TYPE])
-                .allow_methods([
-                    Method::GET,
-                    Method::POST,
-                    Method::OPTIONS,
-                    Method::HEAD,
-                    Method::PUT,
-                    Method::PATCH,
-                    Method::DELETE,
-                ]),
-        )
-        .layer(TraceLayer::new_for_http())
 }
 
 #[cfg(test)]

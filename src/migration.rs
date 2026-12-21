@@ -34,21 +34,6 @@ pub fn configure(database_url: &str) -> ApplicationBuilder {
         .with_migrations(migrations())
 }
 
-pub async fn apply(app: &Application) -> laravel::Result<()> {
-    app.scope(async || {
-        let migrations = laravel::resolve::<db::Migrations>().await?;
-        let migrator = Migrator {
-            connection: db::default_connection()?,
-            migrations: &migrations,
-        };
-        migrator
-            .migrate(|name| info!(migration = name, "applying database migration"))
-            .await?;
-        Ok(())
-    })
-    .await
-}
-
 pub async fn wait_for_schema(database_url: &str) -> laravel::Result<()> {
     let app = configure(database_url).try_create()?;
     app.boot().await?;

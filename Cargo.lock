@@ -2728,7 +2728,6 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
- "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -3830,7 +3829,6 @@ dependencies = [
  "tokio-util",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]
