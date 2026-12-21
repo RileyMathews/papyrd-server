@@ -12,13 +12,11 @@ use laravel::{
 use laravel_database::db::migrations::{MigrationsInternals, Migrator};
 use tracing::info;
 
-use crate::config::{ConfigError, postgres};
-
 laravel::db::migrations!(fn migrations = "database/migrations");
 
-pub fn configure(database_url: &str) -> Result<ApplicationBuilder, ConfigError> {
-    let url = postgres::normalize_url(database_url)?;
-    Ok(Application::configure()
+pub fn configure(database_url: &str) -> ApplicationBuilder {
+    let database_url = database_url.to_owned();
+    Application::configure()
         .replace_env(Env::from_iter(std::env::vars_os().filter_map(
             |(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)),
         )))
@@ -27,17 +25,17 @@ pub fn configure(database_url: &str) -> Result<ApplicationBuilder, ConfigError> 
                 default: "postgres".into(),
                 connections: [(
                     "postgres".into(),
-                    ConnectionConfig::new(url.as_str()).max_connections(5),
+                    ConnectionConfig::new(database_url.as_str()).max_connections(5),
                 )]
                 .into_iter()
                 .collect(),
             };
         })
-        .with_migrations(migrations()))
+        .with_migrations(migrations())
 }
 
 pub async fn apply(database_url: &str) -> laravel::Result<usize> {
-    let app = configure(database_url)?.try_create()?;
+    let app = configure(database_url).try_create()?;
     app.boot().await?;
     app.scope(async || {
         let migrations = laravel::resolve::<db::Migrations>().await?;
@@ -62,7 +60,7 @@ pub async fn apply(database_url: &str) -> laravel::Result<usize> {
 }
 
 pub async fn wait_for_schema(database_url: &str) -> laravel::Result<()> {
-    let app = configure(database_url)?.try_create()?;
+    let app = configure(database_url).try_create()?;
     app.boot().await?;
     app.scope(async || {
         let migrations = laravel::resolve::<db::Migrations>().await?;

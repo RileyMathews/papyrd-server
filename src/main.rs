@@ -17,7 +17,7 @@ fn main() -> laravel::Result<ExitCode> {
         Some("migrate:status") => {
             let database_url =
                 env::var("DATABASE_URL").map_err(|_| ConfigError::MissingDatabaseUrl)?;
-            return Ok(migration::configure(&database_url)?.run());
+            return Ok(migration::configure(&database_url).run());
         }
         _ => serve()?,
     }
