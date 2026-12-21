@@ -31,7 +31,7 @@ pub async fn ingest_epub(
     let parsed =
         epub::parse_metadata(bytes).map_err(|error| IngestError::Invalid(error.to_string()))?;
 
-    if publications::source_identifier_exists(state.db(), &parsed.source_identifier)
+    if publications::source_identifier_exists(&parsed.source_identifier)
         .await
         .map_err(AppError::from)
         .map_err(IngestError::App)?
@@ -92,7 +92,7 @@ pub async fn ingest_epub(
         },
     };
 
-    if let Err(error) = publications::create_publication(state.db(), &publication).await {
+    if let Err(error) = publications::create_publication(&publication).await {
         let _ = tokio::fs::remove_file(&absolute_path).await;
         if let Some((_, _, cover_absolute_path)) = &cover_file {
             let _ = tokio::fs::remove_file(cover_absolute_path).await;
@@ -117,11 +117,10 @@ async fn write_upload(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     Ok(())
 }
 
-fn is_duplicate_source_identifier_error(error: &sqlx::Error) -> bool {
-    match error {
-        sqlx::Error::Database(database_error) => {
-            database_error.constraint() == Some("publications_source_identifier_key")
-        }
-        _ => false,
-    }
+fn is_duplicate_source_identifier_error(error: &laravel::Error) -> bool {
+    matches!(
+        error.downcast_ref::<laravel::db::DatabaseError>(),
+        Some(laravel::db::DatabaseError::Database(error))
+            if error.constraint.as_deref() == Some("publications_source_identifier_key")
+    )
 }

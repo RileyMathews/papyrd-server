@@ -57,7 +57,7 @@ pub async fn index(
     let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
-    let publications = publications::list_publications(state.db()).await?;
+    let publications = publications::list_publications().await?;
     let html = BooksTemplate {
         publications: &publications,
         nav,
@@ -79,12 +79,9 @@ pub async fn show(
     let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
-    let Some(publication) =
-        publications::find_publication_by_id(state.db(), publication_id).await?
-    else {
+    let Some(publication) = publications::find_publication_by_id(publication_id).await? else {
         return Ok(Redirect::to("/books").into_response());
     };
-
     let progress = match kosync_document_for_publication(&publication) {
         Some(document) => {
             db::table("reading_progress")
@@ -158,15 +155,15 @@ pub async fn delete(
     let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
     permissions.require(Permission::PublicationDelete)?;
 
-    if let Some(asset_paths) = publications::delete_publication(state.db(), publication_id).await? {
-        for asset_path in asset_paths {
-            let absolute_path = state.media_root().join(asset_path);
+    let asset_paths = publications::delete_publication(publication_id).await?;
 
-            if let Err(error) = tokio::fs::remove_file(&absolute_path).await
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(path = %absolute_path.display(), error = ?error, "failed to remove publication asset");
-            }
+    for asset_path in asset_paths {
+        let absolute_path = state.media_root().join(asset_path);
+
+        if let Err(error) = tokio::fs::remove_file(&absolute_path).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %absolute_path.display(), error = ?error, "failed to remove publication asset");
         }
     }
 

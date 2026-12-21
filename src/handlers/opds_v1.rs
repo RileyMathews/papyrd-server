@@ -12,9 +12,12 @@ use uuid::Uuid;
 
 use crate::{
     auth,
-    domain::publication::{ContributorRole, OpdsPublicationSummary, PublicationDetail},
+    domain::publication::{
+        ContributorRole, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, OpdsPublicationSummary,
+        PublicationDetail,
+    },
     error::AppError,
-    repositories::publications::{self, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, PublicationOrder},
+    repositories::publications::{self, PublicationOrder},
     state::AppState,
 };
 
@@ -123,8 +126,7 @@ pub async fn publications_feed(
 
     let (page, per_page) = pagination(params);
     let result =
-        publications::list_opds_publications(state.db(), page, per_page, PublicationOrder::Title)
-            .await?;
+        publications::list_opds_publications(page, per_page, PublicationOrder::Title).await?;
 
     let total_pages = if result.total_items == 0 {
         1
@@ -172,8 +174,7 @@ pub async fn recent_publications_feed(
 
     let (page, per_page) = pagination(params);
     let result =
-        publications::list_opds_publications(state.db(), page, per_page, PublicationOrder::Recent)
-            .await?;
+        publications::list_opds_publications(page, per_page, PublicationOrder::Recent).await?;
 
     let total_pages = if result.total_items == 0 {
         1
@@ -219,7 +220,7 @@ pub async fn authors_feed(
 ) -> Result<Response, AppError> {
     require_basic_auth(state.db(), &headers).await?;
 
-    let authors = publications::list_authors(state.db()).await?;
+    let authors = publications::list_authors().await?;
     let updated_at = Utc::now();
     let entries = authors
         .iter()
@@ -262,14 +263,13 @@ pub async fn author_publications_feed(
     require_basic_auth(state.db(), &headers).await?;
 
     let author_key = author_key.trim().to_lowercase();
-    let Some(author_name) = publications::find_author_name(state.db(), &author_key).await? else {
+    let Some(author_name) = publications::find_author_name(&author_key).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
     let (page, per_page) = pagination(params);
     let result =
-        publications::list_opds_publications_by_author(state.db(), &author_key, page, per_page)
-            .await?;
+        publications::list_opds_publications_by_author(&author_key, page, per_page).await?;
     let base_path = format!("/opdsv1/authors/{}", urlencode(&author_key).unwrap());
     let total_pages = if result.total_items == 0 {
         1
@@ -315,12 +315,9 @@ pub async fn publication_document(
 ) -> Result<Response, AppError> {
     require_basic_auth(state.db(), &headers).await?;
 
-    let Some(publication) =
-        publications::find_publication_by_id(state.db(), publication_id).await?
-    else {
+    let Some(publication) = publications::find_publication_by_id(publication_id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-
     let body = EntryTemplate {
         publication: PublicationEntry::from_detail(&publication),
         entry_media_type: ENTRY_MEDIA_TYPE,

@@ -28,13 +28,13 @@ pub async fn download_epub(
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let Some(publication) =
-        publications::find_publication_by_id(state.db(), publication_id).await?
+    let Some((title, epub_path, original_filename)) =
+        publications::find_epub(publication_id).await?
     else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
-    let Some(epub_path) = publication.epub_path.as_deref() else {
+    let Some(epub_path) = epub_path.as_deref() else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
@@ -51,8 +51,7 @@ pub async fn download_epub(
         Err(error) => return Err(error.into()),
     };
 
-    let filename =
-        epub_download_filename(&publication.title, publication.original_filename.as_deref());
+    let filename = epub_download_filename(&title, original_filename.as_deref());
     let disposition = content_disposition_header(&filename)?;
 
     Response::builder()
@@ -76,16 +75,12 @@ pub async fn cover_image(
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let Some(publication) =
-        publications::find_publication_by_id(state.db(), publication_id).await?
-    else {
+    let Some((cover_path, media_type)) = publications::find_cover(publication_id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
-    let (Some(cover_path), Some(media_type)) = (
-        publication.cover_image_path.as_deref(),
-        publication.cover_image_media_type.as_deref(),
-    ) else {
+    let (Some(cover_path), Some(media_type)) = (cover_path.as_deref(), media_type.as_deref())
+    else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 

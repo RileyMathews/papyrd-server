@@ -41,7 +41,7 @@ pub async fn index(
     let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
-    let authors = publications::list_authors(state.db()).await?;
+    let authors = publications::list_authors().await?;
     let html = AuthorsTemplate {
         authors: &authors,
         nav,
@@ -64,11 +64,10 @@ pub async fn show(
     let nav = NavView::from_permissions(&permissions);
 
     let author_key = author_key.trim().to_lowercase();
-    let Some(author_name) = publications::find_author_name(state.db(), &author_key).await? else {
+    let Some(author_name) = publications::find_author_name(&author_key).await? else {
         return Ok(Redirect::to("/authors").into_response());
     };
-    let author_publications =
-        publications::list_publications_by_author(state.db(), &author_key).await?;
+    let author_publications = publications::list_publications_by_author(&author_key).await?;
 
     let html = AuthorDetailTemplate {
         author_name: &author_name,

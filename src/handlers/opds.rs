@@ -11,9 +11,12 @@ use uuid::Uuid;
 
 use crate::{
     auth,
-    domain::publication::{ContributorRole, OpdsPublicationSummary, PublicationDetail},
+    domain::publication::{
+        ContributorRole, DEFAULT_PAGE_SIZE, OpdsPublicationSummary, PaginatedResult,
+        PublicationDetail,
+    },
     error::AppError,
-    repositories::publications::{self, DEFAULT_PAGE_SIZE, PaginatedResult, PublicationOrder},
+    repositories::publications::{self, PublicationOrder},
     state::AppState,
 };
 
@@ -55,8 +58,7 @@ pub async fn publications_feed(
     let page = params.page.unwrap_or(1);
     let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
     let result =
-        publications::list_opds_publications(state.db(), page, per_page, PublicationOrder::Title)
-            .await?;
+        publications::list_opds_publications(page, per_page, PublicationOrder::Title).await?;
 
     render_publications_feed("All books", "/opds/publications", page, per_page, result)
 }
@@ -71,8 +73,7 @@ pub async fn recent_publications_feed(
     let page = params.page.unwrap_or(1);
     let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
     let result =
-        publications::list_opds_publications(state.db(), page, per_page, PublicationOrder::Recent)
-            .await?;
+        publications::list_opds_publications(page, per_page, PublicationOrder::Recent).await?;
 
     render_publications_feed(
         "Recent books",
@@ -89,7 +90,7 @@ pub async fn authors_feed(
 ) -> Result<Response, AppError> {
     require_basic_auth(state.db(), &headers).await?;
 
-    let authors = publications::list_authors(state.db()).await?;
+    let authors = publications::list_authors().await?;
     let navigation = authors
         .into_iter()
         .map(|author| {
@@ -122,15 +123,14 @@ pub async fn author_publications_feed(
     require_basic_auth(state.db(), &headers).await?;
 
     let author_key = author_key.trim().to_lowercase();
-    let Some(author_name) = publications::find_author_name(state.db(), &author_key).await? else {
+    let Some(author_name) = publications::find_author_name(&author_key).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
     let page = params.page.unwrap_or(1);
     let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
     let result =
-        publications::list_opds_publications_by_author(state.db(), &author_key, page, per_page)
-            .await?;
+        publications::list_opds_publications_by_author(&author_key, page, per_page).await?;
 
     render_publications_feed(
         &format!("Books by {author_name}"),
@@ -148,12 +148,9 @@ pub async fn publication_document(
 ) -> Result<Response, AppError> {
     require_basic_auth(state.db(), &headers).await?;
 
-    let Some(publication) =
-        publications::find_publication_by_id(state.db(), publication_id).await?
-    else {
+    let Some(publication) = publications::find_publication_by_id(publication_id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-
     let document = publication_document_body(&publication);
     opds_json_response(&document, OPDS_PUBLICATION_MEDIA_TYPE)
 }

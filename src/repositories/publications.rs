@@ -1,570 +1,324 @@
-use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use laravel::db::{self, col, values};
+use uuid::Uuid;
 
 use crate::domain::publication::{
-    AuthorSummary, Contributor, ContributorLink, ContributorRole, NewPublication,
-    OpdsPublicationSummary, PublicationDetail, PublicationSummary,
+    AuthorSummary, Contributor, ContributorRole, MAX_PAGE_SIZE, NewPublication,
+    OpdsPublicationSummary, PaginatedResult, PublicationDetail, PublicationSummary,
 };
 
-pub const DEFAULT_PAGE_SIZE: i64 = 20;
-pub const MAX_PAGE_SIZE: i64 = 100;
-
-#[derive(Clone, Copy, Debug)]
 pub enum PublicationOrder {
     Title,
     Recent,
 }
 
-#[derive(Clone, Debug)]
-pub struct PaginatedResult<T> {
-    pub items: Vec<T>,
-    pub total_items: i64,
+pub async fn source_identifier_exists(source_identifier: &str) -> laravel::Result<bool> {
+    db::table("publications")
+        .filter(col("source_identifier").eq(source_identifier))
+        .exists()
+        .await
 }
 
-pub async fn list_authors(db: &PgPool) -> Result<Vec<AuthorSummary>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"
-        select
-            lower(c.name) as author_key,
-            min(c.name) as author_name,
-            count(distinct pc.publication_id) as publication_count,
-            array(
-                select p2.id::text
-                from publication_contributors pc2
-                join publications p2 on p2.id = pc2.publication_id
-                where pc2.contributor_id = any(array_agg(c.id))
-                  and pc2.role = 'author'
-                order by lower(coalesce(p2.sort_title, p2.title))
-                limit 10
-            ) as cover_publication_ids
-        from contributors c
-        join publication_contributors pc on pc.contributor_id = c.id
-        where pc.role = 'author'
-        group by lower(c.name)
-        order by lower(min(c.name))
-        "#,
-    )
-    .fetch_all(db)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| AuthorSummary {
-            key: row.get("author_key"),
-            name: row.get("author_name"),
-            publication_count: row.get("publication_count"),
-            cover_publication_ids: row.get("cover_publication_ids"),
-        })
-        .collect())
+pub async fn find_epub(
+    publication_id: Uuid,
+) -> laravel::Result<Option<(String, Option<String>, Option<String>)>> {
+    db::table("publications as p")
+        .left_join(
+            "assets as epub",
+            col("epub.publication_id").eq(col("p.id")) & col("epub.kind").eq("primary_epub"),
+        )
+        .select((
+            "p.title",
+            col("epub.storage_path").max().alias("storage_path"),
+            col("epub.original_filename")
+                .max()
+                .alias("original_filename"),
+        ))
+        .filter(col("p.id").eq(publication_id))
+        .group_by(["p.id"])
+        .first::<(String, Option<String>, Option<String>)>()
+        .await
 }
 
-pub async fn list_publications_by_author(
-    db: &PgPool,
-    author_key: &str,
-) -> Result<Vec<PublicationSummary>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"
-        select
-            p.id,
-            p.source_identifier,
-            p.title,
-            max(cover.storage_path) as cover_image_path,
-            coalesce(
-                string_agg(distinct c_all.name, ', ' order by c_all.name),
-                'No contributors listed'
-            ) as contributors,
-            array_remove(array_agg(distinct c_all.name), null) as contributor_names
-        from publications p
-        join publication_contributors pc_author on pc_author.publication_id = p.id and pc_author.role = 'author'
-        join contributors c_author on c_author.id = pc_author.contributor_id
-        left join publication_contributors pc_all on pc_all.publication_id = p.id
-        left join contributors c_all on c_all.id = pc_all.contributor_id
-        left join assets cover on cover.publication_id = p.id and cover.kind = 'cover_image'
-        where lower(c_author.name) = $1
-        group by p.id
-        order by lower(coalesce(p.sort_title, p.title)), p.created_at desc
-        "#,
-    )
-    .bind(author_key)
-    .fetch_all(db)
-    .await?;
-
-    Ok(rows.into_iter().map(publication_summary_from_row).collect())
+pub async fn find_cover(
+    publication_id: Uuid,
+) -> laravel::Result<Option<(Option<String>, Option<String>)>> {
+    db::table("publications as p")
+        .left_join(
+            "assets as cover",
+            col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"),
+        )
+        .select((
+            col("cover.storage_path").max().alias("storage_path"),
+            col("cover.media_type").max().alias("media_type"),
+        ))
+        .filter(col("p.id").eq(publication_id))
+        .group_by(["p.id"])
+        .first::<(Option<String>, Option<String>)>()
+        .await
 }
 
-pub async fn find_author_name(
-    db: &PgPool,
-    author_key: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
-        r#"
-        select min(c.name)
-        from contributors c
-        join publication_contributors pc on pc.contributor_id = c.id
-        where pc.role = 'author' and lower(c.name) = $1
-        "#,
-    )
-    .bind(author_key)
-    .fetch_optional(db)
+pub async fn create_publication(publication: &NewPublication) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        db::table("publications")
+            .insert(values! {
+                id: publication.id,
+                source_identifier: &publication.source_identifier,
+                title: &publication.title,
+                sort_title: publication.title.to_lowercase(),
+            })
+            .await?;
+        for (position, contributor) in publication.contributors.iter().enumerate() {
+            let contributor_id = Uuid::new_v4();
+            db::table("contributors")
+                .insert(values! { id: contributor_id, name: &contributor.name })
+                .await?;
+            db::table("publication_contributors")
+                .insert(values! {
+                    publication_id: publication.id,
+                    contributor_id: contributor_id,
+                    role: contributor.role.as_db_value(),
+                    position: position as i32,
+                })
+                .await?;
+        }
+        let assets = std::iter::once(("primary_epub", &publication.primary_asset)).chain(
+            publication
+                .cover_asset
+                .as_ref()
+                .map(|asset| ("cover_image", asset)),
+        );
+        for (kind, asset) in assets {
+            db::table("assets")
+                .insert(values! {
+                    id: asset.id,
+                    publication_id: publication.id,
+                    kind: kind,
+                    storage_path: &asset.storage_path,
+                    media_type: &asset.media_type,
+                    byte_size: asset.byte_size,
+                    partial_md5: asset.partial_md5.as_deref(),
+                    original_filename: asset.original_filename.as_deref(),
+                })
+                .await?;
+        }
+        Ok(())
+    })
     .await
 }
 
-pub async fn list_publications(db: &PgPool) -> Result<Vec<PublicationSummary>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"
-        select
-            p.id,
-            p.source_identifier,
-            p.title,
-            max(cover.storage_path) as cover_image_path,
-            coalesce(
-                string_agg(c.name, ', ' order by pc.position nulls last, c.name),
-                'No contributors listed'
-            ) as contributors,
-            array_remove(array_agg(c.name order by pc.position nulls last, c.name), null) as contributor_names
-        from publications p
-        left join publication_contributors pc on pc.publication_id = p.id
-        left join contributors c on c.id = pc.contributor_id
-        left join assets cover on cover.publication_id = p.id and cover.kind = 'cover_image'
-        group by p.id
-        order by lower(coalesce(p.sort_title, p.title)), p.created_at desc
-        "#,
-    )
-    .fetch_all(db)
-    .await?;
-
-    Ok(rows.into_iter().map(publication_summary_from_row).collect())
-}
-
-pub async fn list_opds_publications(
-    db: &PgPool,
-    page: i64,
-    per_page: i64,
-    order: PublicationOrder,
-) -> Result<PaginatedResult<OpdsPublicationSummary>, sqlx::Error> {
-    let per_page = clamp_page_size(per_page);
-    let page = clamp_page(page);
-    let offset = (page - 1) * per_page;
-
-    let total_items = sqlx::query_scalar::<_, i64>("select count(*) from publications")
-        .fetch_one(db)
-        .await?;
-
-    let rows = match order {
-        PublicationOrder::Title => {
-            sqlx::query(
-                r#"
-                select
-                    p.id,
-                    p.source_identifier,
-                    p.title,
-                    p.updated_at,
-                    max(cover.storage_path) as cover_image_path,
-                    coalesce(
-                        array_remove(array_agg(distinct case when pc.role = 'author' then c.name end), null),
-                        '{}'::text[]
-                    ) as authors
-                from publications p
-                left join publication_contributors pc on pc.publication_id = p.id
-                left join contributors c on c.id = pc.contributor_id
-                left join assets cover on cover.publication_id = p.id and cover.kind = 'cover_image'
-                group by p.id
-                order by lower(coalesce(p.sort_title, p.title)), p.created_at desc
-                limit $1 offset $2
-                "#,
-            )
-            .bind(per_page)
-            .bind(offset)
-            .fetch_all(db)
-            .await?
+pub async fn delete_publication(publication_id: Uuid) -> laravel::Result<Vec<String>> {
+    db::transaction(async |_| {
+        let paths = db::table("assets")
+            .filter(col("publication_id").eq(publication_id))
+            .pluck::<String>("storage_path")
+            .await?;
+        let deleted = db::table("publications")
+            .filter(col("id").eq(publication_id))
+            .delete()
+            .await?;
+        if deleted == 0 {
+            return Ok(Vec::new());
         }
-        PublicationOrder::Recent => {
-            sqlx::query(
-                r#"
-                select
-                    p.id,
-                    p.source_identifier,
-                    p.title,
-                    p.updated_at,
-                    max(cover.storage_path) as cover_image_path,
-                    coalesce(
-                        array_remove(array_agg(distinct case when pc.role = 'author' then c.name end), null),
-                        '{}'::text[]
-                    ) as authors
-                from publications p
-                left join publication_contributors pc on pc.publication_id = p.id
-                left join contributors c on c.id = pc.contributor_id
-                left join assets cover on cover.publication_id = p.id and cover.kind = 'cover_image'
-                group by p.id
-                order by p.created_at desc, lower(coalesce(p.sort_title, p.title))
-                limit $1 offset $2
-                "#,
-            )
-            .bind(per_page)
-            .bind(offset)
-            .fetch_all(db)
-            .await?
-        }
-    };
-
-    Ok(PaginatedResult {
-        items: rows
-            .into_iter()
-            .map(opds_publication_summary_from_row)
-            .collect(),
-        total_items,
+        let linked_publications = db::table("publication_contributors")
+            .filter(col("publication_contributors.contributor_id").eq(col("contributors.id")));
+        db::table("contributors")
+            .filter(!db::exists(linked_publications))
+            .delete()
+            .await?;
+        Ok(paths)
     })
+    .await
 }
 
-pub async fn list_opds_publications_by_author(
-    db: &PgPool,
-    author_key: &str,
-    page: i64,
-    per_page: i64,
-) -> Result<PaginatedResult<OpdsPublicationSummary>, sqlx::Error> {
-    let per_page = clamp_page_size(per_page);
-    let page = clamp_page(page);
-    let offset = (page - 1) * per_page;
-
-    let total_items = sqlx::query_scalar::<_, i64>(
-        r#"
-        select count(distinct p.id)
-        from publications p
-        join publication_contributors pc_author on pc_author.publication_id = p.id and pc_author.role = 'author'
-        join contributors c_author on c_author.id = pc_author.contributor_id
-        where lower(c_author.name) = $1
-        "#,
-    )
-    .bind(author_key)
-    .fetch_one(db)
-    .await?;
-
-    let rows = sqlx::query(
-        r#"
-        select
-            p.id,
-            p.source_identifier,
-            p.title,
-            p.updated_at,
-            max(cover.storage_path) as cover_image_path,
-            coalesce(
-                array_remove(array_agg(distinct case when pc_all.role = 'author' then c_all.name end), null),
-                '{}'::text[]
-            ) as authors
-        from publications p
-        join publication_contributors pc_author on pc_author.publication_id = p.id and pc_author.role = 'author'
-        join contributors c_author on c_author.id = pc_author.contributor_id
-        left join publication_contributors pc_all on pc_all.publication_id = p.id
-        left join contributors c_all on c_all.id = pc_all.contributor_id
-        left join assets cover on cover.publication_id = p.id and cover.kind = 'cover_image'
-        where lower(c_author.name) = $1
-        group by p.id
-        order by lower(coalesce(p.sort_title, p.title)), p.created_at desc
-        limit $2 offset $3
-        "#,
-    )
-    .bind(author_key)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(db)
-    .await?;
-
-    Ok(PaginatedResult {
-        items: rows
-            .into_iter()
-            .map(opds_publication_summary_from_row)
-            .collect(),
-        total_items,
-    })
+pub async fn list_authors() -> laravel::Result<Vec<AuthorSummary>> {
+    db::table("contributors as c")
+        .join("publication_contributors as pc", col("pc.contributor_id").eq(col("c.id")))
+        .filter(col("pc.role").eq("author"))
+        .select((
+            db::raw!("lower(c.name)").alias("author_key"),
+            col("c.name").min().alias("author_name"),
+            col("pc.publication_id").count_distinct().alias("publication_count"),
+            db::raw!("to_json(array(select p2.id::text from publication_contributors pc2 join publications p2 on p2.id = pc2.publication_id where pc2.contributor_id = any(array_agg(c.id)) and pc2.role = 'author' order by lower(coalesce(p2.sort_title, p2.title)) limit 10))").alias("cover_publication_ids"),
+        ))
+        .group_by([db::raw!("lower(c.name)")])
+        .order_by(db::raw!("lower(min(c.name))").asc())
+        .get::<AuthorSummary>()
+        .await
 }
 
-pub async fn delete_publication(
-    db: &PgPool,
-    publication_id: uuid::Uuid,
-) -> Result<Option<Vec<String>>, sqlx::Error> {
-    let mut tx = db.begin().await?;
-
-    let asset_paths = sqlx::query_scalar::<_, String>(
-        r#"
-        select storage_path
-        from assets
-        where publication_id = $1
-        "#,
-    )
-    .bind(publication_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let deleted_rows = sqlx::query(
-        r#"
-        delete from publications
-        where id = $1
-        "#,
-    )
-    .bind(publication_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-
-    if deleted_rows == 0 {
-        tx.rollback().await?;
-        return Ok(None);
-    }
-
-    sqlx::query(
-        r#"
-        delete from contributors c
-        where not exists (
-            select 1
-            from publication_contributors pc
-            where pc.contributor_id = c.id
+pub async fn find_author_name(author_key: &str) -> laravel::Result<Option<String>> {
+    db::table("contributors as c")
+        .join(
+            "publication_contributors as pc",
+            col("pc.contributor_id").eq(col("c.id")),
         )
-        "#,
-    )
-    .execute(&mut *tx)
-    .await?;
+        .filter(col("pc.role").eq("author") & db::raw!("lower(c.name) = {author_key}"))
+        .min::<String>("c.name")
+        .await
+}
 
-    tx.commit().await?;
+pub async fn list_publications() -> laravel::Result<Vec<PublicationSummary>> {
+    db::table("publications as p")
+        .left_join("publication_contributors as pc", col("pc.publication_id").eq(col("p.id")))
+        .left_join("contributors as c", col("c.id").eq(col("pc.contributor_id")))
+        .left_join("assets as cover", col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"))
+        .select((
+            "p.id", "p.source_identifier", "p.title",
+            col("cover.storage_path").max().alias("cover_image_path"),
+            db::raw!("coalesce(string_agg(c.name, ', ' order by pc.position nulls last, c.name), 'No contributors listed')").alias("contributors"),
+            db::raw!("to_json(array_remove(array_agg(c.name order by pc.position nulls last, c.name), null))").alias("contributor_names"),
+        ))
+        .group_by(["p.id"])
+        .order_by(db::raw!("lower(coalesce(p.sort_title, p.title))").asc())
+        .order_by(col("p.created_at").desc())
+        .get::<PublicationSummary>()
+        .await
+}
 
-    Ok(Some(asset_paths))
+pub async fn list_publications_by_author(
+    author_key: &str,
+) -> laravel::Result<Vec<PublicationSummary>> {
+    db::table("publications as p")
+        .join("publication_contributors as pc_author", col("pc_author.publication_id").eq(col("p.id")) & col("pc_author.role").eq("author"))
+        .join("contributors as c_author", col("c_author.id").eq(col("pc_author.contributor_id")))
+        .left_join("publication_contributors as pc_all", col("pc_all.publication_id").eq(col("p.id")))
+        .left_join("contributors as c_all", col("c_all.id").eq(col("pc_all.contributor_id")))
+        .left_join("assets as cover", col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"))
+        .filter(db::raw!("lower(c_author.name) = {author_key}"))
+        .select((
+            "p.id", "p.source_identifier", "p.title",
+            col("cover.storage_path").max().alias("cover_image_path"),
+            db::raw!("coalesce(string_agg(distinct c_all.name, ', ' order by c_all.name), 'No contributors listed')").alias("contributors"),
+            db::raw!("to_json(array_remove(array_agg(distinct c_all.name), null))").alias("contributor_names"),
+        ))
+        .group_by(["p.id"])
+        .order_by(db::raw!("lower(coalesce(p.sort_title, p.title))").asc())
+        .order_by(col("p.created_at").desc())
+        .get::<PublicationSummary>()
+        .await
 }
 
 pub async fn find_publication_by_id(
-    db: &PgPool,
-    publication_id: uuid::Uuid,
-) -> Result<Option<PublicationDetail>, sqlx::Error> {
-    let Some(row) = sqlx::query(
-        r#"
-        select
-            p.id,
-            p.source_identifier,
-            p.title,
-            p.updated_at,
-            max(cover.storage_path) as cover_image_path,
-            max(cover.media_type) as cover_image_media_type,
-            max(epub.storage_path) as epub_path,
-            max(epub.partial_md5) as epub_partial_md5,
-            max(epub.original_filename) as original_filename
-        from publications p
-        left join assets cover on cover.publication_id = p.id and cover.kind = 'cover_image'
-        left join assets epub on epub.publication_id = p.id and epub.kind = 'primary_epub'
-        where p.id = $1
-        group by p.id
-        "#,
-    )
-    .bind(publication_id)
-    .fetch_optional(db)
-    .await?
+    publication_id: Uuid,
+) -> laravel::Result<Option<PublicationDetail>> {
+    let Some(mut publication) = db::table("publications as p")
+        .left_join(
+            "assets as cover",
+            col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"),
+        )
+        .left_join(
+            "assets as epub",
+            col("epub.publication_id").eq(col("p.id")) & col("epub.kind").eq("primary_epub"),
+        )
+        .select((
+            "p.id",
+            "p.source_identifier",
+            "p.title",
+            "p.updated_at",
+            col("cover.storage_path").max().alias("cover_image_path"),
+            col("cover.media_type")
+                .max()
+                .alias("cover_image_media_type"),
+            col("epub.storage_path").max().alias("epub_path"),
+            col("epub.partial_md5").max().alias("epub_partial_md5"),
+            col("epub.original_filename")
+                .max()
+                .alias("original_filename"),
+        ))
+        .filter(col("p.id").eq(publication_id))
+        .group_by(["p.id"])
+        .first::<PublicationDetail>()
+        .await?
     else {
         return Ok(None);
     };
-
-    let contributor_rows = sqlx::query(
-        r#"
-        select c.name, pc.role
-        from publication_contributors pc
-        join contributors c on c.id = pc.contributor_id
-        where pc.publication_id = $1
-        order by pc.position nulls last, c.name
-        "#,
-    )
-    .bind(publication_id)
-    .fetch_all(db)
-    .await?;
-
-    let title = row.get::<String, _>("title");
-
-    Ok(Some(PublicationDetail {
-        id: row.get("id"),
-        source_identifier: row.get("source_identifier"),
-        title_initial: title_initial(&title),
-        title,
-        updated_at: row.get::<DateTime<Utc>, _>("updated_at"),
-        contributors: contributor_rows
-            .into_iter()
-            .map(|contributor_row| Contributor {
-                name: contributor_row.get("name"),
-                role: ContributorRole::from_db_value(contributor_row.get("role")),
-            })
-            .collect(),
-        cover_image_path: row.get("cover_image_path"),
-        cover_image_media_type: row.get("cover_image_media_type"),
-        epub_path: row.get("epub_path"),
-        epub_partial_md5: row.get("epub_partial_md5"),
-        original_filename: row.get("original_filename"),
-    }))
-}
-
-pub async fn source_identifier_exists(
-    db: &PgPool,
-    source_identifier: &str,
-) -> Result<bool, sqlx::Error> {
-    let exists = sqlx::query_scalar::<_, bool>(
-        r#"
-        select exists(
-            select 1
-            from publications
-            where source_identifier = $1
+    publication.contributors = db::table("publication_contributors as pc")
+        .join(
+            "contributors as c",
+            col("c.id").eq(col("pc.contributor_id")),
         )
-        "#,
-    )
-    .bind(source_identifier)
-    .fetch_one(db)
-    .await?;
-
-    Ok(exists)
-}
-
-pub async fn create_publication(
-    db: &PgPool,
-    publication: &NewPublication,
-) -> Result<(), sqlx::Error> {
-    let mut tx = db.begin().await?;
-
-    sqlx::query(
-        r#"
-        insert into publications (id, source_identifier, title, sort_title)
-        values ($1, $2, $3, $4)
-        "#,
-    )
-    .bind(publication.id)
-    .bind(&publication.source_identifier)
-    .bind(&publication.title)
-    .bind(publication.title.to_lowercase())
-    .execute(&mut *tx)
-    .await?;
-
-    for (position, contributor) in publication.contributors.iter().enumerate() {
-        let contributor_id = uuid::Uuid::new_v4();
-
-        sqlx::query(
-            r#"
-            insert into contributors (id, name)
-            values ($1, $2)
-            "#,
-        )
-        .bind(contributor_id)
-        .bind(&contributor.name)
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query(
-            r#"
-            insert into publication_contributors (publication_id, contributor_id, role, position)
-            values ($1, $2, $3, $4)
-            "#,
-        )
-        .bind(publication.id)
-        .bind(contributor_id)
-        .bind(contributor.role.as_db_value())
-        .bind(position as i32)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    sqlx::query(
-        r#"
-        insert into assets (
-            id,
-            publication_id,
-            kind,
-            storage_path,
-            media_type,
-            byte_size,
-            partial_md5,
-            original_filename
-        )
-        values ($1, $2, 'primary_epub', $3, $4, $5, $6, $7)
-        "#,
-    )
-    .bind(publication.primary_asset.id)
-    .bind(publication.id)
-    .bind(&publication.primary_asset.storage_path)
-    .bind(&publication.primary_asset.media_type)
-    .bind(publication.primary_asset.byte_size)
-    .bind(&publication.primary_asset.partial_md5)
-    .bind(&publication.primary_asset.original_filename)
-    .execute(&mut *tx)
-    .await?;
-
-    if let Some(cover_asset) = &publication.cover_asset {
-        sqlx::query(
-            r#"
-            insert into assets (
-                id,
-                publication_id,
-                kind,
-                storage_path,
-                media_type,
-                byte_size,
-                partial_md5,
-                original_filename
-            )
-            values ($1, $2, 'cover_image', $3, $4, $5, $6, $7)
-            "#,
-        )
-        .bind(cover_asset.id)
-        .bind(publication.id)
-        .bind(&cover_asset.storage_path)
-        .bind(&cover_asset.media_type)
-        .bind(cover_asset.byte_size)
-        .bind(&cover_asset.partial_md5)
-        .bind(&cover_asset.original_filename)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    tx.commit().await
-}
-
-fn publication_summary_from_row(row: sqlx::postgres::PgRow) -> PublicationSummary {
-    let title = row.get::<String, _>("title");
-    let contributor_names: Vec<String> = row
-        .get::<Vec<String>, _>("contributor_names")
+        .select(["c.name", "pc.role"])
+        .filter(col("pc.publication_id").eq(publication_id))
+        .order_by(col("pc.position").asc())
+        .order_by(col("c.name").asc())
+        .get::<(String, String)>()
+        .await?
         .into_iter()
-        .filter(|n| !n.is_empty())
+        .map(|(name, role)| Contributor {
+            name,
+            role: ContributorRole::from_db_value(&role),
+        })
         .collect();
-
-    PublicationSummary {
-        id: row.get("id"),
-        source_identifier: row.get("source_identifier"),
-        title_initial: title_initial(&title),
-        cover_image_path: row.get("cover_image_path"),
-        title,
-        contributors: row.get("contributors"),
-        contributor_links: contributor_names
-            .into_iter()
-            .map(|name| ContributorLink {
-                key: name.to_lowercase(),
-                name,
-            })
-            .collect(),
-    }
+    Ok(Some(publication))
 }
 
-fn opds_publication_summary_from_row(row: sqlx::postgres::PgRow) -> OpdsPublicationSummary {
-    OpdsPublicationSummary {
-        id: row.get("id"),
-        source_identifier: row.get("source_identifier"),
-        title: row.get("title"),
-        authors: row.get::<Vec<String>, _>("authors"),
-        updated_at: row.get::<DateTime<Utc>, _>("updated_at"),
-        cover_image_path: row.get("cover_image_path"),
-    }
+pub async fn list_opds_publications(
+    page: i64,
+    per_page: i64,
+    order: PublicationOrder,
+) -> laravel::Result<PaginatedResult<OpdsPublicationSummary>> {
+    let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
+    let offset = (page.max(1) - 1).saturating_mul(per_page);
+    let total_items = db::table("publications").count().await? as i64;
+    let query = db::table("publications as p")
+        .left_join("publication_contributors as pc", col("pc.publication_id").eq(col("p.id")))
+        .left_join("contributors as c", col("c.id").eq(col("pc.contributor_id")))
+        .left_join("assets as cover", col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"))
+        .select(("p.id", "p.source_identifier", "p.title", "p.updated_at",
+            col("cover.storage_path").max().alias("cover_image_path"),
+            db::raw!("to_json(coalesce(array_remove(array_agg(distinct case when pc.role = 'author' then c.name end), null), '{{}}'::text[]))").alias("authors")))
+        .group_by(["p.id"]);
+    let query = match order {
+        PublicationOrder::Title => query
+            .order_by(db::raw!("lower(coalesce(p.sort_title, p.title))").asc())
+            .order_by(col("p.created_at").desc()),
+        PublicationOrder::Recent => query
+            .order_by(col("p.created_at").desc())
+            .order_by(db::raw!("lower(coalesce(p.sort_title, p.title))").asc()),
+    };
+    let items = query
+        .limit(per_page as u64)
+        .offset(offset as u64)
+        .get::<OpdsPublicationSummary>()
+        .await?;
+    Ok(PaginatedResult { items, total_items })
 }
 
-fn clamp_page(page: i64) -> i64 {
-    if page < 1 { 1 } else { page }
-}
-
-fn clamp_page_size(per_page: i64) -> i64 {
-    per_page.clamp(1, MAX_PAGE_SIZE)
-}
-
-fn title_initial(title: &str) -> String {
-    title
-        .chars()
-        .find(|character| character.is_alphanumeric())
-        .map(|character| character.to_uppercase().collect())
-        .unwrap_or_else(|| "?".to_owned())
+pub async fn list_opds_publications_by_author(
+    author_key: &str,
+    page: i64,
+    per_page: i64,
+) -> laravel::Result<PaginatedResult<OpdsPublicationSummary>> {
+    let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
+    let offset = (page.max(1) - 1).saturating_mul(per_page);
+    let total_items = db::table("publications as p")
+        .join(
+            "publication_contributors as pc",
+            col("pc.publication_id").eq(col("p.id")) & col("pc.role").eq("author"),
+        )
+        .join(
+            "contributors as c",
+            col("c.id").eq(col("pc.contributor_id")),
+        )
+        .filter(db::raw!("lower(c.name) = {author_key}"))
+        .select([col("p.id").count_distinct().alias("total")])
+        .value::<i64>("total")
+        .await?
+        .unwrap_or(0);
+    let items = db::table("publications as p")
+        .join("publication_contributors as pc_author", col("pc_author.publication_id").eq(col("p.id")) & col("pc_author.role").eq("author"))
+        .join("contributors as c_author", col("c_author.id").eq(col("pc_author.contributor_id")))
+        .left_join("publication_contributors as pc_all", col("pc_all.publication_id").eq(col("p.id")))
+        .left_join("contributors as c_all", col("c_all.id").eq(col("pc_all.contributor_id")))
+        .left_join("assets as cover", col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"))
+        .filter(db::raw!("lower(c_author.name) = {author_key}"))
+        .select(("p.id", "p.source_identifier", "p.title", "p.updated_at",
+            col("cover.storage_path").max().alias("cover_image_path"),
+            db::raw!("to_json(coalesce(array_remove(array_agg(distinct case when pc_all.role = 'author' then c_all.name end), null), '{{}}'::text[]))").alias("authors")))
+        .group_by(["p.id"])
+        .order_by(db::raw!("lower(coalesce(p.sort_title, p.title))").asc())
+        .order_by(col("p.created_at").desc())
+        .limit(per_page as u64).offset(offset as u64)
+        .get::<OpdsPublicationSummary>().await?;
+    Ok(PaginatedResult { items, total_items })
 }

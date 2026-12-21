@@ -24,59 +24,64 @@ async fn main() -> laravel::Result<()> {
         result = migration::wait_for_schema(&config.database_url) => result?,
     }
 
-    let ingest_root = config.ingest_root.clone();
-    tokio::fs::create_dir_all(&ingest_root).await?;
-    tokio::fs::create_dir_all(ingest_root.join("failed")).await?;
+    let app = migration::configure(&config.database_url).try_create()?;
+    app.boot().await?;
+    app.scope(async || {
+        let ingest_root = config.ingest_root.clone();
+        tokio::fs::create_dir_all(&ingest_root).await?;
+        tokio::fs::create_dir_all(ingest_root.join("failed")).await?;
 
-    let state = state::AppState::new(config).await?;
+        let state = state::AppState::new(config).await?;
 
-    info!(path = %ingest_root.display(), "starting initial ingest directory scan");
-    process_existing_files(&state, &ingest_root).await?;
-    info!(path = %ingest_root.display(), "initial ingest directory scan completed");
+        info!(path = %ingest_root.display(), "starting initial ingest directory scan");
+        process_existing_files(&state, &ingest_root).await?;
+        info!(path = %ingest_root.display(), "initial ingest directory scan completed");
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
-    let mut watcher = RecommendedWatcher::new(
-        move |result: Result<notify::Event, notify::Error>| match result {
-            Ok(event) => {
-                debug!(kind = ?event.kind, paths = ?event.paths, "watch event received");
+        let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
+        let mut watcher = RecommendedWatcher::new(
+            move |result: Result<notify::Event, notify::Error>| match result {
+                Ok(event) => {
+                    debug!(kind = ?event.kind, paths = ?event.paths, "watch event received");
 
-                if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
-                    debug!(kind = ?event.kind, "ignoring non create/modify watch event");
-                    return;
+                    if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
+                        debug!(kind = ?event.kind, "ignoring non create/modify watch event");
+                        return;
+                    }
+
+                    for path in event.paths {
+                        debug!(path = %path.display(), "queueing file from watch event");
+                        let _ = tx.send(path);
+                    }
                 }
-
-                for path in event.paths {
-                    debug!(path = %path.display(), "queueing file from watch event");
-                    let _ = tx.send(path);
+                Err(error) => {
+                    error!(error = ?error, "file watch event error");
                 }
+            },
+            NotifyConfig::default(),
+        )?;
+
+        watcher.watch(&ingest_root, RecursiveMode::NonRecursive)?;
+
+        info!(path = %ingest_root.display(), "starting ingest watcher");
+
+        while let Some(path) = tokio::select! {
+            _ = &mut shutdown => None,
+            path = rx.recv() => path,
+        } {
+            if !is_epub(&path) {
+                debug!(path = %path.display(), "ignoring non-epub path");
+                continue;
             }
-            Err(error) => {
-                error!(error = ?error, "file watch event error");
+
+            debug!(path = %path.display(), "processing watched epub path");
+            if let Err(error) = process_file(&state, &ingest_root, &path).await {
+                error!(path = %path.display(), error = ?error, "failed to process ingest file");
             }
-        },
-        NotifyConfig::default(),
-    )?;
-
-    watcher.watch(&ingest_root, RecursiveMode::NonRecursive)?;
-
-    info!(path = %ingest_root.display(), "starting ingest watcher");
-
-    while let Some(path) = tokio::select! {
-        _ = &mut shutdown => None,
-        path = rx.recv() => path,
-    } {
-        if !is_epub(&path) {
-            debug!(path = %path.display(), "ignoring non-epub path");
-            continue;
         }
 
-        debug!(path = %path.display(), "processing watched epub path");
-        if let Err(error) = process_file(&state, &ingest_root, &path).await {
-            error!(path = %path.display(), error = ?error, "failed to process ingest file");
-        }
-    }
-
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 async fn shutdown_signal() {
