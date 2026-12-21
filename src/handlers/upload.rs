@@ -42,14 +42,11 @@ struct UploadResult {
     message: String,
 }
 
-pub async fn upload_form(
-    state: Inject<AppState>,
-    SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+pub async fn upload_form(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationUpload)?;
     let nav = NavView::from_permissions(&permissions);
 
@@ -61,10 +58,10 @@ pub async fn upload(
     SessionJar(jar): SessionJar,
     mut multipart: Multipart,
 ) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationUpload)?;
     let nav = NavView::from_permissions(&permissions);
 

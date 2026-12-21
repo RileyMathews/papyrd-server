@@ -11,52 +11,6 @@ pub enum PublicationOrder {
     Recent,
 }
 
-pub async fn source_identifier_exists(source_identifier: &str) -> laravel::Result<bool> {
-    db::table("publications")
-        .filter(col("source_identifier").eq(source_identifier))
-        .exists()
-        .await
-}
-
-pub async fn find_epub(
-    publication_id: Uuid,
-) -> laravel::Result<Option<(String, Option<String>, Option<String>)>> {
-    db::table("publications as p")
-        .left_join(
-            "assets as epub",
-            col("epub.publication_id").eq(col("p.id")) & col("epub.kind").eq("primary_epub"),
-        )
-        .select((
-            "p.title",
-            col("epub.storage_path").max().alias("storage_path"),
-            col("epub.original_filename")
-                .max()
-                .alias("original_filename"),
-        ))
-        .filter(col("p.id").eq(publication_id))
-        .group_by(["p.id"])
-        .first::<(String, Option<String>, Option<String>)>()
-        .await
-}
-
-pub async fn find_cover(
-    publication_id: Uuid,
-) -> laravel::Result<Option<(Option<String>, Option<String>)>> {
-    db::table("publications as p")
-        .left_join(
-            "assets as cover",
-            col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"),
-        )
-        .select((
-            col("cover.storage_path").max().alias("storage_path"),
-            col("cover.media_type").max().alias("media_type"),
-        ))
-        .filter(col("p.id").eq(publication_id))
-        .group_by(["p.id"])
-        .first::<(Option<String>, Option<String>)>()
-        .await
-}
-
 pub async fn create_publication(publication: &NewPublication) -> laravel::Result<()> {
     db::transaction(async |_| {
         db::table("publications")

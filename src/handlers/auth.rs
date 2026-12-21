@@ -5,15 +5,19 @@ use axum::{
     http::StatusCode,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use laravel::container::Inject;
+use laravel::{
+    container::Inject,
+    db::{self, col, values},
+    model::create,
+};
 use serde::Deserialize;
-use sqlx::Error as SqlxError;
 
 use crate::{
     auth::{self, SessionJar},
+    domain::user::User,
     error::AppError,
     permissions::Permission,
-    repositories::{signup_invites, user_permissions, users},
+    repositories::{signup_invites, user_permissions},
     state::AppState,
 };
 
@@ -60,7 +64,7 @@ pub async fn signup_form(
     Query(query): Query<SignupQuery>,
     SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    if auth::current_user(state.db(), &jar).await?.is_some() {
+    if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
@@ -91,7 +95,7 @@ pub async fn signup(
     SessionJar(jar): SessionJar,
     Form(form): Form<AuthForm>,
 ) -> Result<Response, AppError> {
-    if auth::current_user(state.db(), &jar).await?.is_some() {
+    if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
@@ -144,9 +148,10 @@ pub async fn signup(
         return Ok(Html(html).into_response());
     }
 
-    if users::find_user_by_normalized_username(state.db(), &normalized_username)
+    if User::query()
+        .filter(User::normalized_username.eq(&normalized_username))
+        .exists()
         .await?
-        .is_some()
     {
         let html = SignupTemplate {
             username,
@@ -164,75 +169,74 @@ pub async fn signup(
 
     let password_hash = auth::hash_password(password)?;
     let kosync_userkey_hash = auth::hash_kosync_userkey(&auth::kosync_userkey(password))?;
-    let created_result = if signup_availability.initial_setup {
-        create_initial_setup_user(
-            &state,
-            username,
-            &normalized_username,
-            &password_hash,
-            &kosync_userkey_hash,
-        )
-        .await
-        .map(Some)
-    } else if signup_availability.invite_unlocked {
-        let Some(invite_key) = invite_key.as_deref() else {
-            let html = SignupTemplate {
-                username,
-                error: None,
-                signup_closed: true,
-                initial_setup: false,
-                invite_key: None,
-                invite_unlocked: false,
-                invalid_invite: false,
+    let mut transaction = db::begin().await?;
+    let created_result = transaction
+        .scope(async |transaction| {
+            let initial_setup = if signup_availability.initial_setup {
+                transaction
+                    .query("lock table users in share row exclusive mode")
+                    .statement()
+                    .await?;
+                !User::query().exists().await?
+            } else {
+                false
+            };
+            if signup_availability.initial_setup
+                && !initial_setup
+                && state.disable_signup_after_first_user()
+            {
+                return Ok(None);
             }
-            .render()?;
 
-            return Ok((StatusCode::FORBIDDEN, Html(html)).into_response());
-        };
-
-        create_invited_user(
-            &state,
-            invite_key,
-            username,
-            &normalized_username,
-            &password_hash,
-            &kosync_userkey_hash,
-        )
-        .await
-    } else {
-        users::create_user(
-            state.db(),
-            username,
-            &normalized_username,
-            &password_hash,
-            &kosync_userkey_hash,
-        )
-        .await
-        .map(Some)
-    };
+            let user = create!(User {
+                username,
+                normalized_username,
+                password_hash,
+                kosync_userkey_hash,
+            })
+            .await?;
+            if initial_setup {
+                user_permissions::grant_permissions(user.id, &Permission::ALL, user.id).await?;
+            } else if let Some(key) = invite_key
+                .as_deref()
+                .filter(|_| signup_availability.invite_unlocked)
+            {
+                let claimed = signup_invites::open()
+                    .filter(col("invite_key").eq(key))
+                    .update(values! { used_at: db::raw!("now()"), used_by_user_id: user.id })
+                    .await?;
+                if claimed == 0 {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(user))
+        })
+        .await;
 
     let created = match created_result {
-        Ok(Some(created)) => created,
+        Ok(Some(created)) => {
+            transaction.commit().await?;
+            created
+        }
         Ok(None) => {
+            transaction.rollback().await?;
             let html = SignupTemplate {
                 username,
-                error: Some("This invite link is no longer available."),
+                error: signup_availability
+                    .invite_unlocked
+                    .then_some("This invite link is no longer available."),
                 signup_closed: true,
                 initial_setup: false,
                 invite_key: invite_key.as_deref(),
                 invite_unlocked: false,
-                invalid_invite: true,
+                invalid_invite: signup_availability.invite_unlocked,
             }
             .render()?;
 
             return Ok((StatusCode::FORBIDDEN, Html(html)).into_response());
         }
-        Err(error)
-            if matches!(
-                &error,
-                SqlxError::Database(database_error) if database_error.is_unique_violation()
-            ) =>
-        {
+        Err(error) if db::is_unique_violation(&error) => {
+            transaction.rollback().await?;
             let html = SignupTemplate {
                 username,
                 error: Some("That username is already taken."),
@@ -248,16 +252,13 @@ pub async fn signup(
         }
         Err(error) => return Err(error.into()),
     };
-    let jar = auth::sign_in_jar(jar, created.user.id, state.session_cookie_secure());
+    let jar = auth::sign_in_jar(jar, created.id, state.session_cookie_secure());
 
     Ok((jar, Redirect::to("/")).into_response())
 }
 
-pub async fn signin_form(
-    state: Inject<AppState>,
-    SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
-    if auth::current_user(state.db(), &jar).await?.is_some() {
+pub async fn signin_form(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+    if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
@@ -297,8 +298,10 @@ pub async fn signin(
         return Ok(Html(html).into_response());
     }
 
-    let Some(stored_user) =
-        users::find_user_by_normalized_username(state.db(), &normalized_username).await?
+    let Some(user) = User::query()
+        .filter(User::normalized_username.eq(normalized_username))
+        .first()
+        .await?
     else {
         let html = SigninTemplate {
             username,
@@ -309,7 +312,7 @@ pub async fn signin(
         return Ok(Html(html).into_response());
     };
 
-    if !auth::verify_password(password, &stored_user.password_hash)? {
+    if !auth::verify_password(password, &user.password_hash)? {
         let html = SigninTemplate {
             username,
             error: Some("Invalid username or password."),
@@ -319,7 +322,7 @@ pub async fn signin(
         return Ok(Html(html).into_response());
     }
 
-    let jar = auth::sign_in_jar(jar, stored_user.user.id, state.session_cookie_secure());
+    let jar = auth::sign_in_jar(jar, user.id, state.session_cookie_secure());
     Ok((jar, Redirect::to("/")).into_response())
 }
 
@@ -332,11 +335,16 @@ async fn signup_availability(
     state: &AppState,
     invite_key: Option<&str>,
 ) -> Result<SignupAvailability, AppError> {
-    let has_users = users::has_any_users(state.db()).await?;
+    let has_users = User::query().exists().await?;
     let signup_limited = state.disable_signup_after_first_user() && has_users;
     let invite_unlocked = if signup_limited {
         match invite_key {
-            Some(invite_key) => signup_invites::is_open_invite_key(state.db(), invite_key).await?,
+            Some(invite_key) => {
+                signup_invites::open()
+                    .filter(col("invite_key").eq(invite_key))
+                    .exists()
+                    .await?
+            }
             None => false,
         }
     } else {
@@ -348,62 +356,6 @@ async fn signup_availability(
         initial_setup: !has_users,
         invite_unlocked,
     })
-}
-
-async fn create_initial_setup_user(
-    state: &AppState,
-    username: &str,
-    normalized_username: &str,
-    password_hash: &str,
-    kosync_userkey_hash: &str,
-) -> Result<users::StoredUser, SqlxError> {
-    let mut transaction = state.db().begin().await?;
-    let created = users::create_user(
-        &mut *transaction,
-        username,
-        normalized_username,
-        password_hash,
-        kosync_userkey_hash,
-    )
-    .await?;
-    user_permissions::grant_permissions(
-        &mut *transaction,
-        created.user.id,
-        &Permission::ALL,
-        Some(created.user.id),
-    )
-    .await?;
-    transaction.commit().await?;
-
-    Ok(created)
-}
-
-async fn create_invited_user(
-    state: &AppState,
-    invite_key: &str,
-    username: &str,
-    normalized_username: &str,
-    password_hash: &str,
-    kosync_userkey_hash: &str,
-) -> Result<Option<users::StoredUser>, SqlxError> {
-    let mut transaction = state.db().begin().await?;
-    let created = users::create_user(
-        &mut *transaction,
-        username,
-        normalized_username,
-        password_hash,
-        kosync_userkey_hash,
-    )
-    .await?;
-
-    if !signup_invites::claim_invite(&mut *transaction, invite_key, created.user.id).await? {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-
-    transaction.commit().await?;
-
-    Ok(Some(created))
 }
 
 fn normalize_invite_key(value: Option<&str>) -> Option<String> {

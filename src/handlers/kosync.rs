@@ -4,7 +4,6 @@ use axum::{
     http::{HeaderMap, HeaderValue, Response, StatusCode, header},
 };
 use laravel::{
-    container::Inject,
     db::{self, col, excluded, values},
     time::Timestamp,
 };
@@ -14,7 +13,6 @@ use crate::{
     auth,
     domain::{reading_progress::ReadingProgress, user::User},
     error::AppError,
-    state::AppState,
 };
 
 const KOSYNC_MEDIA_TYPE: &str = "application/vnd.koreader.v1+json";
@@ -82,14 +80,8 @@ pub async fn register() -> Result<Response<axum::body::Body>, AppError> {
     )
 }
 
-pub async fn authorize(
-    state: Inject<AppState>,
-    headers: HeaderMap,
-) -> Result<Response<axum::body::Body>, AppError> {
-    if require_kosync_user((*state).clone(), &headers)
-        .await?
-        .is_none()
-    {
+pub async fn authorize(headers: HeaderMap) -> Result<Response<axum::body::Body>, AppError> {
+    if require_kosync_user(&headers).await?.is_none() {
         return kosync_unauthorized_response();
     }
 
@@ -97,11 +89,10 @@ pub async fn authorize(
 }
 
 pub async fn update_progress(
-    state: Inject<AppState>,
     headers: HeaderMap,
     Json(request): Json<UpdateProgressRequest>,
 ) -> Result<Response<axum::body::Body>, AppError> {
-    let Some(user) = require_kosync_user((*state).clone(), &headers).await? else {
+    let Some(user) = require_kosync_user(&headers).await? else {
         return kosync_unauthorized_response();
     };
 
@@ -170,11 +161,10 @@ pub async fn update_progress(
 }
 
 pub async fn get_progress(
-    state: Inject<AppState>,
     headers: HeaderMap,
     Path(document): Path<String>,
 ) -> Result<Response<axum::body::Body>, AppError> {
-    let Some(user) = require_kosync_user((*state).clone(), &headers).await? else {
+    let Some(user) = require_kosync_user(&headers).await? else {
         return kosync_unauthorized_response();
     };
 
@@ -223,12 +213,8 @@ pub async fn healthcheck() -> impl laravel::http::IntoResponse {
     )
 }
 
-async fn require_kosync_user(
-    state: AppState,
-    headers: &HeaderMap,
-) -> Result<Option<User>, AppError> {
+async fn require_kosync_user(headers: &HeaderMap) -> Result<Option<User>, AppError> {
     auth::kosync_auth_user(
-        state.db(),
         headers.get(KOSYNC_AUTH_USER_HEADER),
         headers.get(KOSYNC_AUTH_KEY_HEADER),
     )

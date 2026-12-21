@@ -1,6 +1,6 @@
 use laravel::{
     Error,
-    db::{self, Transaction},
+    db::{self, Transaction, col},
 };
 
 const LAST_SQLX_VERSION: i64 = 20260521120100;
@@ -8,12 +8,15 @@ const LAST_SQLX_VERSION: i64 = 20260521120100;
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if tx.schema().has_table("_sqlx_migrations").await? {
         let latest = tx
-            .query("select version, success from _sqlx_migrations order by version desc limit 1")
-            .select_one()
+            .scope(async |_| {
+                db::table("_sqlx_migrations")
+                    .select(["version", "success"])
+                    .order_by(col("version").desc())
+                    .first::<(i64, bool)>()
+                    .await
+            })
             .await?;
-        let found = if let Some(row) = latest {
-            let version: i64 = row.try_get("version")?;
-            let success: bool = row.try_get("success")?;
+        let found = if let Some((version, success)) = latest {
             if version == LAST_SQLX_VERSION && success {
                 // Laravel records the baseline in this same transaction.
                 tx.schema().drop("_sqlx_migrations").await?;

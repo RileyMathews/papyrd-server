@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use laravel::db::{self, col};
 use uuid::Uuid;
 
 use crate::{
@@ -31,7 +32,9 @@ pub async fn ingest_epub(
     let parsed =
         epub::parse_metadata(bytes).map_err(|error| IngestError::Invalid(error.to_string()))?;
 
-    if publications::source_identifier_exists(&parsed.source_identifier)
+    if db::table("publications")
+        .filter(col("source_identifier").eq(&parsed.source_identifier))
+        .exists()
         .await
         .map_err(AppError::from)
         .map_err(IngestError::App)?

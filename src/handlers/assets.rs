@@ -8,13 +8,15 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::PrivateCookieJar;
-use laravel::container::Inject;
+use laravel::{
+    container::Inject,
+    db::{self, col},
+};
 use uuid::Uuid;
 
 use crate::{
     auth::{self, SessionJar},
     error::AppError,
-    repositories::publications,
     state::AppState,
 };
 
@@ -24,21 +26,26 @@ pub async fn download_epub(
     headers: HeaderMap,
     SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(_user) = authenticated_user(state.db(), &jar, &headers).await? else {
+    let Some(_user) = authenticated_user(&jar, &headers).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let Some((title, epub_path, original_filename)) =
-        publications::find_epub(publication_id).await?
+    let Some((title, epub_path, original_filename)) = db::table("publications as p")
+        .join("assets as epub", col("epub.publication_id").eq(col("p.id")))
+        .filter(col("p.id").eq(publication_id) & col("epub.kind").eq("primary_epub"))
+        .select((
+            "p.title",
+            col("epub.storage_path").max(),
+            col("epub.original_filename").max(),
+        ))
+        .group_by(["p.id"])
+        .first::<(String, String, Option<String>)>()
+        .await?
     else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
-    let Some(epub_path) = epub_path.as_deref() else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
-
-    let Some(absolute_path) = resolve_media_path(state.media_root(), epub_path) else {
+    let Some(absolute_path) = resolve_media_path(state.media_root(), &epub_path) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
@@ -71,20 +78,21 @@ pub async fn cover_image(
     headers: HeaderMap,
     SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(_user) = authenticated_user(state.db(), &jar, &headers).await? else {
+    let Some(_user) = authenticated_user(&jar, &headers).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let Some((cover_path, media_type)) = publications::find_cover(publication_id).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
-
-    let (Some(cover_path), Some(media_type)) = (cover_path.as_deref(), media_type.as_deref())
+    let Some((cover_path, media_type)) = db::table("assets")
+        .filter(col("publication_id").eq(publication_id) & col("kind").eq("cover_image"))
+        .select((col("storage_path").max(), col("media_type").max()))
+        .group_by(["publication_id"])
+        .first::<(String, String)>()
+        .await?
     else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
-    let Some(absolute_path) = resolve_media_path(state.media_root(), cover_path) else {
+    let Some(absolute_path) = resolve_media_path(state.media_root(), &cover_path) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
@@ -97,7 +105,7 @@ pub async fn cover_image(
         Err(error) => return Err(error.into()),
     };
 
-    let content_type = HeaderValue::from_str(media_type)
+    let content_type = HeaderValue::from_str(&media_type)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
 
     Response::builder()
@@ -180,13 +188,12 @@ fn content_disposition_header(filename: &str) -> Result<HeaderValue, AppError> {
 }
 
 async fn authenticated_user(
-    db: &sqlx::PgPool,
     jar: &PrivateCookieJar,
     headers: &HeaderMap,
 ) -> Result<Option<crate::domain::user::User>, AppError> {
-    if let Some(user) = auth::current_user(db, jar).await? {
+    if let Some(user) = auth::current_user(jar).await? {
         return Ok(Some(user));
     }
 
-    auth::basic_auth_user(db, headers.get(header::AUTHORIZATION)).await
+    auth::basic_auth_user(headers.get(header::AUTHORIZATION)).await
 }

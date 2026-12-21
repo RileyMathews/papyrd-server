@@ -3,7 +3,6 @@ use axum::{
     extract::Path,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use laravel::container::Inject;
 
 use crate::{
     auth::{self, SessionJar},
@@ -11,7 +10,6 @@ use crate::{
     error::AppError,
     handlers::nav::NavView,
     repositories::{publications, user_permissions},
-    state::AppState,
 };
 
 #[derive(Template)]
@@ -31,14 +29,11 @@ struct AuthorDetailTemplate<'a> {
     active_nav: &'static str,
 }
 
-pub async fn index(
-    state: Inject<AppState>,
-    SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
     let authors = publications::list_authors().await?;
@@ -53,14 +48,13 @@ pub async fn index(
 }
 
 pub async fn show(
-    state: Inject<AppState>,
     Path(author_key): Path<String>,
     SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
     let author_key = author_key.trim().to_lowercase();

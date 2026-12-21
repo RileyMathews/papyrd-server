@@ -8,10 +8,9 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, PrivateCookieJar, SameSite};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{domain::user::User, error::AppError, repositories::users, state::AppState};
+use crate::{domain::user::User, error::AppError, state::AppState};
 
 const SESSION_COOKIE_NAME: &str = "papyrd_session";
 
@@ -86,7 +85,7 @@ pub fn sign_out_jar(jar: PrivateCookieJar, secure: bool) -> PrivateCookieJar {
     )
 }
 
-pub async fn current_user(db: &PgPool, jar: &PrivateCookieJar) -> Result<Option<User>, AppError> {
+pub async fn current_user(jar: &PrivateCookieJar) -> Result<Option<User>, AppError> {
     let Some(cookie) = jar.get(SESSION_COOKIE_NAME) else {
         return Ok(None);
     };
@@ -95,13 +94,10 @@ pub async fn current_user(db: &PgPool, jar: &PrivateCookieJar) -> Result<Option<
         return Ok(None);
     };
 
-    users::find_user_by_id(db, user_id)
-        .await
-        .map_err(Into::into)
+    Ok(User::find(user_id).await?)
 }
 
 pub async fn basic_auth_user(
-    db: &PgPool,
     authorization: Option<&HeaderValue>,
 ) -> Result<Option<User>, AppError> {
     let Some(authorization) = authorization else {
@@ -132,21 +128,22 @@ pub async fn basic_auth_user(
         return Ok(None);
     };
 
-    let Some(stored_user) =
-        users::find_user_by_normalized_username(db, &normalized_username).await?
+    let Some(user) = User::query()
+        .filter(User::normalized_username.eq(normalized_username))
+        .first()
+        .await?
     else {
         return Ok(None);
     };
 
-    if !verify_password(password, &stored_user.password_hash)? {
+    if !verify_password(password, &user.password_hash)? {
         return Ok(None);
     }
 
-    Ok(Some(stored_user.user))
+    Ok(Some(user))
 }
 
 pub async fn kosync_auth_user(
-    db: &PgPool,
     username_header: Option<&HeaderValue>,
     userkey_header: Option<&HeaderValue>,
 ) -> Result<Option<User>, AppError> {
@@ -164,12 +161,14 @@ pub async fn kosync_auth_user(
         return Ok(None);
     }
 
-    let Some(stored_user) =
-        users::find_user_by_normalized_username(db, &normalized_username).await?
+    let Some(user) = User::query()
+        .filter(User::normalized_username.eq(normalized_username))
+        .first()
+        .await?
     else {
         return Ok(None);
     };
-    let Some(userkey_hash) = stored_user.kosync_userkey_hash.as_deref() else {
+    let Some(userkey_hash) = user.kosync_userkey_hash.as_deref() else {
         return Ok(None);
     };
 
@@ -177,7 +176,7 @@ pub async fn kosync_auth_user(
         return Ok(None);
     }
 
-    Ok(Some(stored_user.user))
+    Ok(Some(user))
 }
 
 fn header_value_str(value: Option<&HeaderValue>) -> Option<&str> {
