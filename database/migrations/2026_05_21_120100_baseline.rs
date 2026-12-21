@@ -1,14 +1,12 @@
-use laravel::{Error, db::Transaction};
+use laravel::{
+    Error,
+    db::{self, Transaction},
+};
 
 const LAST_SQLX_VERSION: i64 = 20260521120100;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    let has_sqlx_history = tx
-        .query("select to_regclass('_sqlx_migrations') is not null")
-        .scalar::<bool>()
-        .await?
-        .unwrap_or(false);
-    if has_sqlx_history {
+    if tx.schema().has_table("_sqlx_migrations").await? {
         let latest = tx
             .query("select version, success from _sqlx_migrations order by version desc limit 1")
             .select_one()
@@ -18,7 +16,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             let success: bool = row.try_get("success")?;
             if version == LAST_SQLX_VERSION && success {
                 // Laravel records the baseline in this same transaction.
-                tx.query("drop table _sqlx_migrations").unprepared().await?;
+                tx.schema().drop("_sqlx_migrations").await?;
                 return Ok(());
             }
             format!("SQLx migration {version} (success: {success})")
@@ -32,88 +30,137 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         )));
     }
 
+    tx.query("create extension if not exists pgcrypto")
+        .unprepared()
+        .await?;
+
+    tx.schema()
+        .create("users", |table| {
+            table
+                .uuid("id")
+                .primary()
+                .default(db::raw!("gen_random_uuid()"));
+            table.text("username");
+            table.text("normalized_username");
+            table.text("password_hash");
+            table.timestamp_tz("created_at").use_current();
+            table.timestamp_tz("updated_at").use_current();
+            table.text("kosync_userkey_hash").nullable();
+            table
+                .unique("normalized_username")
+                .name("users_normalized_username_key");
+        })
+        .await?;
+
+    tx.schema()
+        .create("publications", |table| {
+            table.uuid("id").primary();
+            table.text("source_identifier");
+            table.text("title");
+            table.text("sort_title").nullable();
+            table.text("description").nullable();
+            table.text("language_code").nullable();
+            table.text("publisher").nullable();
+            table.date("published_on").nullable();
+            table.timestamp_tz("created_at").use_current();
+            table.timestamp_tz("updated_at").use_current();
+            table
+                .unique("source_identifier")
+                .name("publications_source_identifier_key");
+            table
+                .index("sort_title")
+                .name("publications_sort_title_idx");
+            table
+                .index("created_at")
+                .name("publications_created_at_idx");
+            table
+                .index("updated_at")
+                .name("publications_updated_at_idx");
+        })
+        .await?;
+
+    tx.schema()
+        .create("contributors", |table| {
+            table.uuid("id").primary();
+            table.text("name");
+            table.text("sort_name").nullable();
+            table.timestamp_tz("created_at").use_current();
+        })
+        .await?;
+
+    tx.schema()
+        .create("publication_contributors", |table| {
+            table
+                .foreign_uuid("publication_id")
+                .references("publications")
+                .cascade_on_delete()
+                .name("publication_contributors_publication_id_fkey");
+            table
+                .foreign_uuid("contributor_id")
+                .references("contributors")
+                .cascade_on_delete()
+                .name("publication_contributors_contributor_id_fkey");
+            table.text("role");
+            table.integer("position").nullable();
+            table.primary(["publication_id", "contributor_id", "role"]);
+            table
+                .index("publication_id")
+                .name("publication_contributors_publication_id_idx");
+            table
+                .index("contributor_id")
+                .name("publication_contributors_contributor_id_idx");
+        })
+        .await?;
+
+    tx.schema()
+        .create("assets", |table| {
+            table.uuid("id").primary();
+            table
+                .foreign_uuid("publication_id")
+                .references("publications")
+                .cascade_on_delete()
+                .name("assets_publication_id_fkey");
+            table.text("kind");
+            table.text("storage_path");
+            table.text("media_type");
+            table.big_integer("byte_size").nullable();
+            table.text("partial_md5").nullable();
+            table.integer("width").nullable();
+            table.integer("height").nullable();
+            table.text("original_filename").nullable();
+            table.timestamp_tz("created_at").use_current();
+            table
+                .index("publication_id")
+                .name("assets_publication_id_idx");
+            table.index("kind").name("assets_kind_idx");
+            table.index("partial_md5").name("assets_partial_md5_idx");
+        })
+        .await?;
+
+    tx.schema()
+        .create("reading_progress", |table| {
+            table
+                .foreign_uuid("user_id")
+                .references("users")
+                .cascade_on_delete()
+                .name("reading_progress_user_id_fkey");
+            table.text("document");
+            table.text("progress");
+            table.double("percentage");
+            table.text("device");
+            table.text("device_id").nullable();
+            table.timestamp_tz("updated_at").use_current();
+            table.primary(["user_id", "document"]);
+            table
+                .index("updated_at")
+                .name("reading_progress_updated_at_idx");
+        })
+        .await?;
+
+    // The schema builder's enumeration column is varchar on PostgreSQL.
+    // Papyrd's queries use the native permission type.
     tx.query(
         r#"
-        create extension if not exists pgcrypto;
-
-        create table users (
-            id uuid primary key default gen_random_uuid(),
-            username text not null,
-            normalized_username text not null,
-            password_hash text not null,
-            created_at timestamptz not null default now(),
-            updated_at timestamptz not null default now(),
-            kosync_userkey_hash text,
-            constraint users_normalized_username_key unique (normalized_username)
-        );
-
-        create table publications (
-            id uuid primary key,
-            source_identifier text not null,
-            title text not null,
-            sort_title text,
-            description text,
-            language_code text,
-            publisher text,
-            published_on date,
-            created_at timestamptz not null default now(),
-            updated_at timestamptz not null default now(),
-            constraint publications_source_identifier_key unique (source_identifier)
-        );
-
-        create index publications_sort_title_idx on publications (sort_title);
-        create index publications_created_at_idx on publications (created_at);
-        create index publications_updated_at_idx on publications (updated_at);
-
-        create table contributors (
-            id uuid primary key,
-            name text not null,
-            sort_name text,
-            created_at timestamptz not null default now()
-        );
-
-        create table publication_contributors (
-            publication_id uuid not null references publications (id) on delete cascade,
-            contributor_id uuid not null references contributors (id) on delete cascade,
-            role text not null,
-            position integer,
-            primary key (publication_id, contributor_id, role)
-        );
-
-        create index publication_contributors_publication_id_idx on publication_contributors (publication_id);
-        create index publication_contributors_contributor_id_idx on publication_contributors (contributor_id);
-
-        create table assets (
-            id uuid primary key,
-            publication_id uuid not null references publications (id) on delete cascade,
-            kind text not null,
-            storage_path text not null,
-            media_type text not null,
-            byte_size bigint,
-            partial_md5 text,
-            width integer,
-            height integer,
-            original_filename text,
-            created_at timestamptz not null default now()
-        );
-
-        create index assets_publication_id_idx on assets (publication_id);
-        create index assets_kind_idx on assets (kind);
-        create index assets_partial_md5_idx on assets (partial_md5);
-
-        create table reading_progress (
-            user_id uuid not null references users (id) on delete cascade,
-            document text not null,
-            progress text not null,
-            percentage double precision not null,
-            device text not null,
-            device_id text,
-            updated_at timestamptz not null default now(),
-            primary key (user_id, document)
-        );
-
-        create index reading_progress_updated_at_idx on reading_progress (updated_at);
-
         create type permission as enum (
             'user.permissions.edit',
             'publication.upload',
@@ -131,26 +178,54 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
         create index user_permissions_permission_idx on user_permissions (permission);
         create index user_permissions_granted_by_user_id_idx on user_permissions (granted_by_user_id);
-
-        create table signup_invites (
-            id uuid primary key default gen_random_uuid(),
-            invite_key text not null unique,
-            note text,
-            created_by_user_id uuid references users (id) on delete set null,
-            created_at timestamptz not null default now(),
-            expires_at timestamptz not null,
-            revoked_at timestamptz,
-            used_at timestamptz,
-            used_by_user_id uuid references users (id) on delete set null,
-            constraint signup_invites_note_not_blank check (note is null or length(btrim(note)) > 0)
-        );
-
-        create index signup_invites_open_idx on signup_invites (expires_at, created_at)
-        where revoked_at is null and used_at is null;
-
-        create index signup_invites_created_by_user_id_idx on signup_invites (created_by_user_id);
-        create index signup_invites_used_by_user_id_idx on signup_invites (used_by_user_id);
         "#,
+    )
+    .unprepared()
+    .await?;
+
+    tx.schema()
+        .create("signup_invites", |table| {
+            table
+                .uuid("id")
+                .primary()
+                .default(db::raw!("gen_random_uuid()"));
+            table.text("invite_key");
+            table.text("note").nullable();
+            table
+                .foreign_uuid("created_by_user_id")
+                .nullable()
+                .references("users")
+                .null_on_delete()
+                .name("signup_invites_created_by_user_id_fkey");
+            table.timestamp_tz("created_at").use_current();
+            table.timestamp_tz("expires_at");
+            table.timestamp_tz("revoked_at").nullable();
+            table.timestamp_tz("used_at").nullable();
+            table
+                .foreign_uuid("used_by_user_id")
+                .nullable()
+                .references("users")
+                .null_on_delete()
+                .name("signup_invites_used_by_user_id_fkey");
+            table
+                .unique("invite_key")
+                .name("signup_invites_invite_key_key");
+            table.check(
+                "signup_invites_note_not_blank",
+                db::raw!("note is null or length(btrim(note)) > 0"),
+            );
+            table
+                .index("created_by_user_id")
+                .name("signup_invites_created_by_user_id_idx");
+            table
+                .index("used_by_user_id")
+                .name("signup_invites_used_by_user_id_idx");
+        })
+        .await?;
+
+    tx.query(
+        "create index signup_invites_open_idx on signup_invites (expires_at, created_at)
+         where revoked_at is null and used_at is null",
     )
     .unprepared()
     .await?;
