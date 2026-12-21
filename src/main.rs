@@ -8,13 +8,7 @@ use tracing::info;
 
 fn main() -> laravel::Result<ExitCode> {
     match env::args().nth(1).as_deref() {
-        Some("migrate") => {
-            if env::args().skip(2).any(|arg| arg != "--force") {
-                return Err(laravel::Error::msg("usage: papyrd migrate [--force]"));
-            }
-            migrate()?;
-        }
-        Some("migrate:status") => {
+        Some("migrate" | "migrate:status") => {
             let database_url =
                 env::var("DATABASE_URL").map_err(|_| ConfigError::MissingDatabaseUrl)?;
             return Ok(migration::configure(&database_url).run());
@@ -22,19 +16,6 @@ fn main() -> laravel::Result<ExitCode> {
         _ => serve()?,
     }
     Ok(ExitCode::SUCCESS)
-}
-
-#[tokio::main]
-async fn migrate() -> laravel::Result<()> {
-    init_tracing();
-    let database_url = env::var("DATABASE_URL").map_err(|_| ConfigError::MissingDatabaseUrl)?;
-    let count = migration::apply(&database_url).await?;
-    if count == 0 {
-        println!("No pending migrations");
-    } else {
-        println!("Applied {count} migration(s)");
-    }
-    Ok(())
 }
 
 #[tokio::main]

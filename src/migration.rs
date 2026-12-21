@@ -34,7 +34,7 @@ pub fn configure(database_url: &str) -> ApplicationBuilder {
         .with_migrations(migrations())
 }
 
-pub async fn apply(database_url: &str) -> laravel::Result<usize> {
+pub async fn apply(database_url: &str) -> laravel::Result<()> {
     let app = configure(database_url).try_create()?;
     app.boot().await?;
     app.scope(async || {
@@ -45,7 +45,8 @@ pub async fn apply(database_url: &str) -> laravel::Result<usize> {
         };
         migrator
             .migrate(|name| info!(migration = name, "applying database migration"))
-            .await
+            .await?;
+        Ok(())
     })
     .await
 }
