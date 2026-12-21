@@ -7,16 +7,23 @@ use notify::{Config as NotifyConfig, EventKind, RecommendedWatcher, RecursiveMod
 use papyrd::{
     config::Config,
     ingest::{self, IngestError},
-    state,
+    migration, state,
 };
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> laravel::Result<()> {
     init_tracing();
 
     let config = Config::from_env()?;
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        _ = &mut shutdown => return Ok(()),
+        result = migration::wait_for_schema(&config.database_url) => result?,
+    }
+
     let ingest_root = config.ingest_root.clone();
     tokio::fs::create_dir_all(&ingest_root).await?;
     tokio::fs::create_dir_all(ingest_root.join("failed")).await?;
@@ -54,7 +61,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!(path = %ingest_root.display(), "starting ingest watcher");
 
-    while let Some(path) = rx.recv().await {
+    while let Some(path) = tokio::select! {
+        _ = &mut shutdown => None,
+        path = rx.recv() => path,
+    } {
         if !is_epub(&path) {
             debug!(path = %path.display(), "ignoring non-epub path");
             continue;
@@ -67,6 +77,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {},
+        _ = terminate => {},
+    }
 }
 
 async fn process_existing_files(

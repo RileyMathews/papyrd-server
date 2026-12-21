@@ -1,11 +1,30 @@
-use papyrd::{config::Config, state, web};
+use std::{env, process::ExitCode};
+
+use papyrd::{
+    config::{Config, ConfigError},
+    migration, state, web,
+};
 use tracing::info;
 
+fn main() -> laravel::Result<ExitCode> {
+    // TODO: Remove this dispatch once Laravel owns the web server entry point.
+    match env::args().nth(1).as_deref() {
+        Some("migrate" | "migrate:status") => {
+            let database_url =
+                env::var("DATABASE_URL").map_err(|_| ConfigError::MissingDatabaseUrl)?;
+            return Ok(migration::configure(&database_url).run());
+        }
+        _ => serve()?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> laravel::Result<()> {
     init_tracing();
 
     let config = Config::from_env()?;
+    migration::apply(&config.database_url).await?;
     let state = state::AppState::new(config.clone()).await?;
     let app = web::app(state);
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;

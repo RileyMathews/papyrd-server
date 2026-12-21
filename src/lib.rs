@@ -6,6 +6,7 @@ pub mod error;
 pub mod handlers;
 pub mod ingest;
 pub mod kosync_hash;
+pub mod migration;
 pub mod permissions;
 pub mod repositories;
 pub mod state;
