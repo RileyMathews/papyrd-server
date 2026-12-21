@@ -179,8 +179,11 @@ pub async fn get_progress(
     )
 }
 
-pub async fn healthcheck() -> Result<Response<axum::body::Body>, AppError> {
-    kosync_json_response(StatusCode::OK, &HealthcheckResponse { state: "OK" })
+pub async fn healthcheck() -> impl laravel::http::IntoResponse {
+    (
+        [(header::CONTENT_TYPE, KOSYNC_MEDIA_TYPE)],
+        laravel::http::Json(HealthcheckResponse { state: "OK" }),
+    )
 }
 
 async fn require_kosync_user(

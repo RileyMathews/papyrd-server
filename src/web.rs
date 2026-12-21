@@ -2,7 +2,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{Method, header},
-    routing::{get, post},
+    routing::{get, get_service, post},
 };
 use tower_http::{
     cors::{Any, CorsLayer},
@@ -13,8 +13,13 @@ use tower_http::{
 use crate::{handlers, state::AppState};
 
 const UPLOAD_BODY_LIMIT_BYTES: usize = 512 * 1024 * 1024;
+const HEALTHCHECK_PATH: &str = "/healthcheck";
 
-pub fn app(state: AppState) -> Router {
+pub fn laravel_routes(routes: &mut laravel::routing::Router) {
+    routes.get(HEALTHCHECK_PATH, handlers::kosync::healthcheck);
+}
+
+pub fn app(state: AppState, laravel: Router) -> Router {
     Router::new()
         .route("/", get(handlers::books::index))
         .route("/books", get(handlers::books::index))
@@ -79,7 +84,7 @@ pub fn app(state: AppState) -> Router {
             "/syncs/progress/{document}",
             get(handlers::kosync::get_progress),
         )
-        .route("/healthcheck", get(handlers::kosync::healthcheck))
+        .route(HEALTHCHECK_PATH, get_service(laravel))
         .route("/books/{id}/delete", post(handlers::books::delete))
         .route(
             "/signup",
