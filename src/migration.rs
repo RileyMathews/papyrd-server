@@ -39,22 +39,13 @@ pub async fn apply(database_url: &str) -> laravel::Result<usize> {
     app.boot().await?;
     app.scope(async || {
         let migrations = laravel::resolve::<db::Migrations>().await?;
-        let connection = db::default_connection()?;
-        // Hold a PostgreSQL advisory lock on a separate connection. Each Laravel migration
-        // can then commit independently, including the migration that adds an enum value.
-        let mut lock = connection.begin().await?;
-        lock.query("select pg_advisory_xact_lock(1346457689, 1)")
-            .select()
-            .await?;
         let migrator = Migrator {
-            connection,
+            connection: db::default_connection()?,
             migrations: &migrations,
         };
-        let count = migrator
+        migrator
             .migrate(|name| info!(migration = name, "applying database migration"))
-            .await?;
-        lock.commit().await?;
-        Ok(count)
+            .await
     })
     .await
 }
@@ -65,9 +56,6 @@ pub async fn wait_for_schema(database_url: &str) -> laravel::Result<()> {
     app.scope(async || {
         let migrations = laravel::resolve::<db::Migrations>().await?;
         let required = migrations.by_name();
-        if required.is_empty() {
-            return Err(Error::msg("No registered database migrations"));
-        }
         let migrator = Migrator {
             connection: db::default_connection()?,
             migrations: &migrations,
