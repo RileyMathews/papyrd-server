@@ -7,6 +7,7 @@ use papyrd::{
 use tracing::info;
 
 fn main() -> laravel::Result<ExitCode> {
+    // TODO: Remove this dispatch once Laravel owns the web server entry point.
     match env::args().nth(1).as_deref() {
         Some("migrate" | "migrate:status") => {
             let database_url =
