@@ -9,6 +9,7 @@ use axum::{
 };
 use axum_extra::extract::PrivateCookieJar;
 use laravel::{
+    OrAbort,
     container::Inject,
     db::{self, col},
 };
@@ -16,7 +17,6 @@ use uuid::Uuid;
 
 use crate::{
     auth::{self, SessionJar},
-    error::AppError,
     state::AppState,
 };
 
@@ -25,12 +25,12 @@ pub async fn download_epub(
     AxumPath(publication_id): AxumPath<Uuid>,
     headers: HeaderMap,
     SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     let Some(_user) = authenticated_user(&jar, &headers).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let Some((title, epub_path, original_filename)) = db::table("publications as p")
+    let (title, epub_path, original_filename) = db::table("publications as p")
         .join("assets as epub", col("epub.publication_id").eq(col("p.id")))
         .filter(col("p.id").eq(publication_id) & col("epub.kind").eq("primary_epub"))
         .select((
@@ -41,19 +41,16 @@ pub async fn download_epub(
         .group_by(["p.id"])
         .first::<(String, String, Option<String>)>()
         .await?
-    else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
+        .or_abort(StatusCode::NOT_FOUND)?;
 
-    let Some(absolute_path) = resolve_media_path(state.media_root(), &epub_path) else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
+    let absolute_path =
+        resolve_media_path(state.media_root(), &epub_path).or_abort(StatusCode::NOT_FOUND)?;
 
     let bytes = match tokio::fs::read(&absolute_path).await {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             tracing::warn!(path = %absolute_path.display(), error = ?error, "publication epub missing on disk");
-            return Ok(StatusCode::NOT_FOUND.into_response());
+            laravel::abort!(StatusCode::NOT_FOUND);
         }
         Err(error) => return Err(error.into()),
     };
@@ -69,7 +66,7 @@ pub async fn download_epub(
         )
         .header(header::CONTENT_DISPOSITION, disposition)
         .body(Body::from(bytes))
-        .map_err(|error| std::io::Error::other(error.to_string()).into())
+        .map_err(Into::into)
 }
 
 pub async fn cover_image(
@@ -77,36 +74,32 @@ pub async fn cover_image(
     AxumPath(publication_id): AxumPath<Uuid>,
     headers: HeaderMap,
     SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     let Some(_user) = authenticated_user(&jar, &headers).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let Some((cover_path, media_type)) = db::table("assets")
+    let (cover_path, media_type) = db::table("assets")
         .filter(col("publication_id").eq(publication_id) & col("kind").eq("cover_image"))
         .select((col("storage_path").max(), col("media_type").max()))
         .group_by(["publication_id"])
         .first::<(String, String)>()
         .await?
-    else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
+        .or_abort(StatusCode::NOT_FOUND)?;
 
-    let Some(absolute_path) = resolve_media_path(state.media_root(), &cover_path) else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
+    let absolute_path =
+        resolve_media_path(state.media_root(), &cover_path).or_abort(StatusCode::NOT_FOUND)?;
 
     let bytes = match tokio::fs::read(&absolute_path).await {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             tracing::warn!(path = %absolute_path.display(), error = ?error, "publication cover missing on disk");
-            return Ok(StatusCode::NOT_FOUND.into_response());
+            laravel::abort!(StatusCode::NOT_FOUND);
         }
         Err(error) => return Err(error.into()),
     };
 
-    let content_type = HeaderValue::from_str(&media_type)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let content_type = HeaderValue::from_str(&media_type)?;
 
     Response::builder()
         .status(StatusCode::OK)
@@ -116,7 +109,7 @@ pub async fn cover_image(
             HeaderValue::from_static("nosniff"),
         )
         .body(Body::from(bytes))
-        .map_err(|error| std::io::Error::other(error.to_string()).into())
+        .map_err(Into::into)
 }
 
 fn resolve_media_path(media_root: &Path, storage_path: &str) -> Option<PathBuf> {
@@ -180,17 +173,16 @@ fn sanitize_filename(input: &str) -> String {
         .to_owned()
 }
 
-fn content_disposition_header(filename: &str) -> Result<HeaderValue, AppError> {
+fn content_disposition_header(filename: &str) -> laravel::Result<HeaderValue> {
     let escaped = filename.replace(['\\', '"'], "_");
 
-    HeaderValue::from_str(&format!("attachment; filename=\"{escaped}\""))
-        .map_err(|error| std::io::Error::other(error.to_string()).into())
+    HeaderValue::from_str(&format!("attachment; filename=\"{escaped}\"")).map_err(Into::into)
 }
 
 async fn authenticated_user(
     jar: &PrivateCookieJar,
     headers: &HeaderMap,
-) -> Result<Option<crate::domain::user::User>, AppError> {
+) -> laravel::Result<Option<crate::domain::user::User>> {
     if let Some(user) = auth::current_user(jar).await? {
         return Ok(Some(user));
     }

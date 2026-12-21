@@ -1,5 +1,6 @@
 use axum::{body::Bytes, extract::Multipart, response::Redirect};
 use laravel::{
+    ErrorContext,
     container::Inject,
     http::{IntoResponse, Response},
     view::{data, view},
@@ -8,7 +9,6 @@ use serde::Serialize;
 
 use crate::{
     auth::{self, SessionJar},
-    error::AppError,
     handlers::nav::NavView,
     ingest::{self, IngestError},
     permissions::Permission,
@@ -32,7 +32,7 @@ struct UploadResult {
     message: String,
 }
 
-pub async fn upload_form(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+pub async fn upload_form(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
     let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
@@ -57,7 +57,7 @@ pub async fn upload(
     state: Inject<AppState>,
     SessionJar(jar): SessionJar,
     mut multipart: Multipart,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
@@ -70,7 +70,7 @@ pub async fn upload(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|_| std::io::Error::other("failed to read multipart field"))?
+        .context("failed to read multipart field")?
     {
         if !matches!(field.name(), Some("epubs") | Some("epub")) {
             continue;
@@ -88,7 +88,7 @@ pub async fn upload(
         let bytes = field
             .bytes()
             .await
-            .map_err(|_| std::io::Error::other("failed to read multipart body"))?;
+            .context("failed to read multipart body")?;
 
         if !has_filename && bytes.is_empty() {
             continue;
@@ -129,7 +129,7 @@ async fn upload_result_for_file(
     filename: String,
     original_filename: Option<String>,
     bytes: Bytes,
-) -> Result<UploadResult, AppError> {
+) -> laravel::Result<UploadResult> {
     if bytes.is_empty() {
         return Ok(UploadResult {
             filename,

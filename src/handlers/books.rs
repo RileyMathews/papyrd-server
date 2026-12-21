@@ -15,7 +15,6 @@ use crate::{
         publication::{PublicationDetail, PublicationSummary},
         reading_progress::ReadingProgress,
     },
-    error::AppError,
     handlers::nav::NavView,
     permissions::Permission,
     repositories::{publications, user_permissions},
@@ -32,7 +31,7 @@ struct SyncStatusView {
     updated_at: String,
 }
 
-pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+pub async fn index(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
     let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
@@ -46,7 +45,7 @@ pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
 pub async fn show(
     Path(publication_id): Path<Uuid>,
     SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
@@ -152,7 +151,7 @@ pub async fn delete(
     state: Inject<AppState>,
     Path(publication_id): Path<Uuid>,
     SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };

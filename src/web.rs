@@ -118,3 +118,39 @@ pub fn app(laravel: Router) -> Router {
         )
         .layer(TraceLayer::new_for_http())
 }
+
+#[cfg(test)]
+mod tests {
+    use laravel::{Application, testing::MakesHttpRequests};
+    use serde_json::json;
+
+    use super::{laravel_routes, middleware};
+
+    #[tokio::test]
+    async fn protocol_routes_keep_their_unauthorized_responses() {
+        let app = Application::configure()
+            .with_routing(|routing, _| {
+                routing.routes(laravel_routes);
+            })
+            .with_middleware(|config, _| middleware(config))
+            .try_create()
+            .unwrap();
+
+        for (path, accept) in [
+            ("/opds", "application/opds+json"),
+            ("/opdsv1", "application/atom+xml"),
+        ] {
+            app.get(path)
+                .header("accept", accept)
+                .await
+                .assert_unauthorized()
+                .assert_header("www-authenticate", "Basic realm=\"Papyrd\"");
+        }
+
+        app.get("/users/auth")
+            .await
+            .assert_unauthorized()
+            .assert_header("content-type", "application/vnd.koreader.v1+json")
+            .assert_json(json!({ "code": 2001, "message": "Unauthorized" }));
+    }
+}

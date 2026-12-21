@@ -4,6 +4,7 @@ use axum::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use laravel::{
+    OrAbort,
     http::{IntoResponse, Response},
     view::{View, data, view},
 };
@@ -11,16 +12,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    auth,
     domain::publication::{
         ContributorRole, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, OpdsPublicationSummary, PaginatedResult,
         PublicationDetail,
     },
-    error::AppError,
     repositories::publications::{self, PublicationOrder},
 };
 
-use super::author_key_segment;
+use super::{author_key_segment, require_opds_basic_auth};
 
 const ACQUISITION_REL: &str = "http://opds-spec.org/acquisition";
 const IMAGE_REL: &str = "http://opds-spec.org/image";
@@ -38,8 +37,8 @@ pub struct PaginationParams {
     per_page: Option<i64>,
 }
 
-pub async fn root(headers: HeaderMap) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+pub async fn root(headers: HeaderMap) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let entries = vec![
         NavigationEntry::new(
@@ -83,8 +82,8 @@ pub async fn root(headers: HeaderMap) -> Result<Response, AppError> {
 pub async fn publications_feed(
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
-) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let (page, per_page) = pagination(params);
     let result =
@@ -99,8 +98,8 @@ pub async fn publications_feed(
 pub async fn recent_publications_feed(
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
-) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let (page, per_page) = pagination(params);
     let result =
@@ -116,8 +115,8 @@ pub async fn recent_publications_feed(
     .into_response())
 }
 
-pub async fn authors_feed(headers: HeaderMap) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+pub async fn authors_feed(headers: HeaderMap) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let authors = publications::list_authors().await?;
     let updated_at = Utc::now();
@@ -159,13 +158,13 @@ pub async fn author_publications_feed(
     headers: HeaderMap,
     Path(author_key): Path<String>,
     Query(params): Query<PaginationParams>,
-) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let author_key = author_key.trim().to_lowercase();
-    let Some(author_name) = publications::find_author_name(&author_key).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
+    let author_name = publications::find_author_name(&author_key)
+        .await?
+        .or_abort(StatusCode::NOT_FOUND)?;
 
     let (page, per_page) = pagination(params);
     let result =
@@ -184,12 +183,12 @@ pub async fn author_publications_feed(
 pub async fn publication_document(
     headers: HeaderMap,
     Path(publication_id): Path<Uuid>,
-) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
-    let Some(publication) = publications::find_publication_by_id(publication_id).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
+    let publication = publications::find_publication_by_id(publication_id)
+        .await?
+        .or_abort(StatusCode::NOT_FOUND)?;
     Ok(view(
         "opds_v1.entry",
         data! {
@@ -257,16 +256,6 @@ fn pagination(params: PaginationParams) -> (i64, i64) {
         .clamp(1, MAX_PAGE_SIZE);
 
     (page, per_page)
-}
-
-async fn require_basic_auth(headers: &HeaderMap) -> Result<(), AppError> {
-    let user = auth::basic_auth_user(headers.get(header::AUTHORIZATION)).await?;
-
-    if user.is_some() {
-        Ok(())
-    } else {
-        Err(AppError::OpdsUnauthorized)
-    }
 }
 
 fn page_href(base_path: &str, page: i64, per_page: i64) -> String {

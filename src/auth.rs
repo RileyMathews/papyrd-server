@@ -8,9 +8,10 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, PrivateCookieJar, SameSite};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use laravel::ErrorContext;
 use uuid::Uuid;
 
-use crate::{domain::user::User, error::AppError, state::AppState};
+use crate::{domain::user::User, state::AppState};
 
 const SESSION_COOKIE_NAME: &str = "papyrd_session";
 
@@ -38,15 +39,15 @@ pub fn normalize_username(input: &str) -> Option<String> {
     Some(trimmed.to_lowercase())
 }
 
-pub fn hash_password(password: &str) -> Result<String, AppError> {
+pub fn hash_password(password: &str) -> laravel::Result<String> {
     Argon2::default()
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
-        .map_err(|_| AppError::PasswordHash)
+        .context("failed to hash password")
 }
 
-pub fn verify_password(password: &str, password_hash: &str) -> Result<bool, AppError> {
-    let parsed_hash = PasswordHash::new(password_hash).map_err(|_| AppError::PasswordHash)?;
+pub fn verify_password(password: &str, password_hash: &str) -> laravel::Result<bool> {
+    let parsed_hash = PasswordHash::new(password_hash).context("failed to parse password hash")?;
 
     Ok(Argon2::default()
         .verify_password(password.as_bytes(), &parsed_hash)
@@ -57,11 +58,11 @@ pub fn kosync_userkey(password: &str) -> String {
     format!("{:x}", md5::compute(password))
 }
 
-pub fn hash_kosync_userkey(userkey: &str) -> Result<String, AppError> {
+pub fn hash_kosync_userkey(userkey: &str) -> laravel::Result<String> {
     hash_password(userkey)
 }
 
-pub fn verify_kosync_userkey(userkey: &str, userkey_hash: &str) -> Result<bool, AppError> {
+pub fn verify_kosync_userkey(userkey: &str, userkey_hash: &str) -> laravel::Result<bool> {
     verify_password(userkey, userkey_hash)
 }
 
@@ -85,7 +86,7 @@ pub fn sign_out_jar(jar: PrivateCookieJar, secure: bool) -> PrivateCookieJar {
     )
 }
 
-pub async fn current_user(jar: &PrivateCookieJar) -> Result<Option<User>, AppError> {
+pub async fn current_user(jar: &PrivateCookieJar) -> laravel::Result<Option<User>> {
     let Some(cookie) = jar.get(SESSION_COOKIE_NAME) else {
         return Ok(None);
     };
@@ -94,12 +95,10 @@ pub async fn current_user(jar: &PrivateCookieJar) -> Result<Option<User>, AppErr
         return Ok(None);
     };
 
-    Ok(User::find(user_id).await?)
+    User::find(user_id).await
 }
 
-pub async fn basic_auth_user(
-    authorization: Option<&HeaderValue>,
-) -> Result<Option<User>, AppError> {
+pub async fn basic_auth_user(authorization: Option<&HeaderValue>) -> laravel::Result<Option<User>> {
     let Some(authorization) = authorization else {
         return Ok(None);
     };
@@ -146,7 +145,7 @@ pub async fn basic_auth_user(
 pub async fn kosync_auth_user(
     username_header: Option<&HeaderValue>,
     userkey_header: Option<&HeaderValue>,
-) -> Result<Option<User>, AppError> {
+) -> laravel::Result<Option<User>> {
     let Some(username) = header_value_str(username_header) else {
         return Ok(None);
     };

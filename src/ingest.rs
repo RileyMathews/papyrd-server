@@ -5,9 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::publication::{NewPublication, NewPublicationAsset},
-    epub,
-    error::AppError,
-    kosync_hash,
+    epub, kosync_hash,
     repositories::publications,
     state::AppState,
 };
@@ -21,7 +19,7 @@ pub struct IngestedEpub {
 pub enum IngestError {
     Duplicate,
     Invalid(String),
-    App(AppError),
+    App(laravel::Error),
 }
 
 pub async fn ingest_epub(
@@ -36,7 +34,6 @@ pub async fn ingest_epub(
         .filter(col("source_identifier").eq(&parsed.source_identifier))
         .exists()
         .await
-        .map_err(AppError::from)
         .map_err(IngestError::App)?
     {
         return Err(IngestError::Duplicate);
@@ -105,13 +102,13 @@ pub async fn ingest_epub(
             return Err(IngestError::Duplicate);
         }
 
-        return Err(IngestError::App(error.into()));
+        return Err(IngestError::App(error));
     }
 
     Ok(IngestedEpub { title })
 }
 
-async fn write_upload(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+async fn write_upload(path: &Path, bytes: &[u8]) -> laravel::Result<()> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }

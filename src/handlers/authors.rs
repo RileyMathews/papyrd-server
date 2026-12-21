@@ -7,14 +7,13 @@ use serde_json::json;
 
 use crate::{
     auth::{self, SessionJar},
-    error::AppError,
     handlers::nav::NavView,
     repositories::{publications, user_permissions},
 };
 
 use super::{author_key_segment, books::book_cards};
 
-pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+pub async fn index(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
     let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
@@ -43,7 +42,7 @@ pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
 pub async fn show(
     Path(author_key): Path<String>,
     SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };

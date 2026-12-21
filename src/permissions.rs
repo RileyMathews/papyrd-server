@@ -1,7 +1,5 @@
 use std::collections::HashSet;
 
-use crate::error::AppError;
-
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Permission {
     UserPermissionsEdit,
@@ -72,11 +70,7 @@ impl PermissionSet {
         self.permissions.contains(&permission)
     }
 
-    pub fn require(&self, permission: Permission) -> Result<(), AppError> {
-        if self.contains(permission) {
-            Ok(())
-        } else {
-            Err(AppError::Forbidden)
-        }
+    pub fn require(&self, permission: Permission) -> laravel::Result<()> {
+        laravel::abort_unless(self.contains(permission), 403)
     }
 }

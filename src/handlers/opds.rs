@@ -1,23 +1,21 @@
-use axum::{
-    extract::{Path, Query},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
-};
+use axum::extract::{Path, Query};
 use chrono::{SecondsFormat, Utc};
+use laravel::{
+    OrAbort,
+    http::{HeaderMap, IntoResponse, Json, Response, StatusCode, header},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    auth,
     domain::publication::{
         ContributorRole, DEFAULT_PAGE_SIZE, OpdsPublicationSummary, PaginatedResult,
         PublicationDetail,
     },
-    error::AppError,
     repositories::publications::{self, PublicationOrder},
 };
 
-use super::author_key_segment;
+use super::{author_key_segment, require_opds_basic_auth};
 
 const OPDS_FEED_MEDIA_TYPE: &str = "application/opds+json";
 const OPDS_PUBLICATION_MEDIA_TYPE: &str = "application/opds-publication+json";
@@ -27,8 +25,8 @@ pub struct PaginationParams {
     per_page: Option<i64>,
 }
 
-pub async fn root(headers: HeaderMap) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+pub async fn root(headers: HeaderMap) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let feed = OpdsFeed {
         metadata: FeedMetadata {
@@ -44,45 +42,51 @@ pub async fn root(headers: HeaderMap) -> Result<Response, AppError> {
         publications: None,
     };
 
-    opds_json_response(&feed, OPDS_FEED_MEDIA_TYPE)
+    Ok(Json(feed).with_header(header::CONTENT_TYPE, OPDS_FEED_MEDIA_TYPE))
 }
 
 pub async fn publications_feed(
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
-) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let page = params.page.unwrap_or(1);
     let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
     let result =
         publications::list_opds_publications(page, per_page, PublicationOrder::Title).await?;
 
-    render_publications_feed("All books", "/opds/publications", page, per_page, result)
+    Ok(render_publications_feed(
+        "All books",
+        "/opds/publications",
+        page,
+        per_page,
+        result,
+    ))
 }
 
 pub async fn recent_publications_feed(
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
-) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let page = params.page.unwrap_or(1);
     let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
     let result =
         publications::list_opds_publications(page, per_page, PublicationOrder::Recent).await?;
 
-    render_publications_feed(
+    Ok(render_publications_feed(
         "Recent books",
         "/opds/publications/recent",
         page,
         per_page,
         result,
-    )
+    ))
 }
 
-pub async fn authors_feed(headers: HeaderMap) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+pub async fn authors_feed(headers: HeaderMap) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let authors = publications::list_authors().await?;
     let navigation = authors
@@ -105,46 +109,46 @@ pub async fn authors_feed(headers: HeaderMap) -> Result<Response, AppError> {
         publications: None,
     };
 
-    opds_json_response(&feed, OPDS_FEED_MEDIA_TYPE)
+    Ok(Json(feed).with_header(header::CONTENT_TYPE, OPDS_FEED_MEDIA_TYPE))
 }
 
 pub async fn author_publications_feed(
     headers: HeaderMap,
     Path(author_key): Path<String>,
     Query(params): Query<PaginationParams>,
-) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
     let author_key = author_key.trim().to_lowercase();
-    let Some(author_name) = publications::find_author_name(&author_key).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
+    let author_name = publications::find_author_name(&author_key)
+        .await?
+        .or_abort(StatusCode::NOT_FOUND)?;
 
     let page = params.page.unwrap_or(1);
     let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
     let result =
         publications::list_opds_publications_by_author(&author_key, page, per_page).await?;
 
-    render_publications_feed(
+    Ok(render_publications_feed(
         &format!("Books by {author_name}"),
         &format!("/opds/authors/{}", author_key_segment(&author_key)),
         page,
         per_page,
         result,
-    )
+    ))
 }
 
 pub async fn publication_document(
     headers: HeaderMap,
     Path(publication_id): Path<Uuid>,
-) -> Result<Response, AppError> {
-    require_basic_auth(&headers).await?;
+) -> laravel::Result<Response> {
+    require_opds_basic_auth(&headers).await?;
 
-    let Some(publication) = publications::find_publication_by_id(publication_id).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
+    let publication = publications::find_publication_by_id(publication_id)
+        .await?
+        .or_abort(StatusCode::NOT_FOUND)?;
     let document = publication_document_body(&publication);
-    opds_json_response(&document, OPDS_PUBLICATION_MEDIA_TYPE)
+    Ok(Json(document).with_header(header::CONTENT_TYPE, OPDS_PUBLICATION_MEDIA_TYPE))
 }
 
 fn render_publications_feed(
@@ -153,7 +157,7 @@ fn render_publications_feed(
     page: i64,
     per_page: i64,
     result: PaginatedResult<OpdsPublicationSummary>,
-) -> Result<Response, AppError> {
+) -> Response {
     let page = page.max(1);
     let total_pages = if result.total_items == 0 {
         1
@@ -192,7 +196,7 @@ fn render_publications_feed(
         publications: Some(publications),
     };
 
-    opds_json_response(&feed, OPDS_FEED_MEDIA_TYPE)
+    Json(feed).with_header(header::CONTENT_TYPE, OPDS_FEED_MEDIA_TYPE)
 }
 
 fn publication_feed_entry(publication: &OpdsPublicationSummary) -> OpdsPublication {
@@ -307,33 +311,6 @@ fn self_link(href: &str) -> OpdsLink {
 
 fn page_href(base_path: &str, page: i64, per_page: i64) -> String {
     format!("{base_path}?page={page}&per_page={per_page}")
-}
-
-fn opds_json_response<T: Serialize>(value: &T, content_type: &str) -> Result<Response, AppError> {
-    let body =
-        serde_json::to_vec(value).map_err(|error| std::io::Error::other(error.to_string()))?;
-    let content_type = HeaderValue::from_str(content_type)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let mut response = Response::new(axum::body::Body::from(body));
-    *response.status_mut() = StatusCode::OK;
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, content_type);
-    Ok(response)
-}
-
-async fn require_basic_auth(headers: &HeaderMap) -> Result<(), AppError> {
-    let user = auth::basic_auth_user(headers.get(header::AUTHORIZATION)).await?;
-
-    if user.is_some() {
-        Ok(())
-    } else {
-        Err(unauthorized_error())
-    }
-}
-
-fn unauthorized_error() -> AppError {
-    AppError::OpdsUnauthorized
 }
 
 #[derive(Serialize)]

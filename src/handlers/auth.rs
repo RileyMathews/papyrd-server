@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     auth::{self, SessionJar},
     domain::user::User,
-    error::AppError,
     permissions::Permission,
     repositories::{signup_invites, user_permissions},
     state::AppState,
@@ -41,7 +40,7 @@ pub async fn signup_form(
     state: Inject<AppState>,
     Query(query): Query<SignupQuery>,
     SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
@@ -72,7 +71,7 @@ pub async fn signup(
     state: Inject<AppState>,
     SessionJar(jar): SessionJar,
     Form(form): Form<AuthForm>,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
@@ -216,7 +215,7 @@ pub async fn signup(
             )
             .into_response());
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
     let jar = auth::sign_in_jar(jar, created.id, state.session_cookie_secure());
 
@@ -225,7 +224,7 @@ pub async fn signup(
     ))
 }
 
-pub async fn signin_form(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+pub async fn signin_form(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
     if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
@@ -237,7 +236,7 @@ pub async fn signin(
     state: Inject<AppState>,
     SessionJar(jar): SessionJar,
     Form(form): Form<AuthForm>,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     let username = form.username.trim();
     let password = form.password.trim();
     let Some(normalized_username) = auth::normalize_username(username) else {
@@ -293,7 +292,7 @@ pub async fn signout(state: Inject<AppState>, SessionJar(jar): SessionJar) -> Re
 async fn signup_availability(
     state: &AppState,
     invite_key: Option<&str>,
-) -> Result<SignupAvailability, AppError> {
+) -> laravel::Result<SignupAvailability> {
     let has_users = User::query().exists().await?;
     let signup_limited = state.disable_signup_after_first_user() && has_users;
     let invite_unlocked = if signup_limited {
