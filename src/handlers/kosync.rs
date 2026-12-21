@@ -3,14 +3,17 @@ use axum::{
     extract::Path,
     http::{HeaderMap, HeaderValue, Response, StatusCode, header},
 };
-use laravel::container::Inject;
+use laravel::{
+    container::Inject,
+    db::{self, col, excluded, values},
+    time::Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     auth,
     domain::{reading_progress::ReadingProgress, user::User},
     error::AppError,
-    repositories::reading_progress,
     state::AppState,
 };
 
@@ -122,25 +125,46 @@ pub async fn update_progress(
         );
     }
 
-    let stored = reading_progress::upsert(
-        state.db(),
-        &ReadingProgress {
-            user_id: user.id,
-            document: request.document,
-            progress: request.progress,
-            percentage: request.percentage,
-            device: request.device,
-            device_id: request.device_id.filter(|value| !value.trim().is_empty()),
-            updated_at: chrono::Utc::now(),
-        },
-    )
+    let device_id = request
+        .device_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let updated_at = db::transaction(async |_| {
+        let progress = db::table("reading_progress");
+        progress
+            .upsert(
+                values! {
+                    user_id: user.id,
+                    document: &request.document,
+                    progress: &request.progress,
+                    percentage: request.percentage,
+                    device: &request.device,
+                    device_id: device_id,
+                },
+                ["user_id", "document"],
+                values! {
+                    progress: excluded("progress"),
+                    percentage: excluded("percentage"),
+                    device: excluded("device"),
+                    device_id: excluded("device_id"),
+                    updated_at: db::raw!("CURRENT_TIMESTAMP"),
+                },
+            )
+            .await?;
+
+        progress
+            .filter(col("user_id").eq(user.id) & col("document").eq(&request.document))
+            .value::<Timestamp>("updated_at")
+            .await?
+            .ok_or_else(|| laravel::Error::msg("Reading progress timestamp missing after upsert"))
+    })
     .await?;
 
     kosync_json_response(
         StatusCode::OK,
         &UpdateProgressResponse {
-            document: &stored.document,
-            timestamp: stored.updated_at.timestamp(),
+            document: &request.document,
+            timestamp: updated_at.as_second(),
         },
     )
 }
@@ -164,8 +188,17 @@ pub async fn get_progress(
         );
     }
 
-    let Some(progress) =
-        reading_progress::find_by_user_and_document(state.db(), user.id, &document).await?
+    let Some(progress) = db::table("reading_progress")
+        .select([
+            "progress",
+            "percentage",
+            "device",
+            "device_id",
+            "updated_at",
+        ])
+        .filter(col("user_id").eq(user.id) & col("document").eq(&document))
+        .first::<ReadingProgress>()
+        .await?
     else {
         return kosync_json_response(StatusCode::OK, &EmptyResponse {});
     };
@@ -173,12 +206,12 @@ pub async fn get_progress(
     kosync_json_response(
         StatusCode::OK,
         &GetProgressResponse {
-            document: progress.document,
+            document,
             percentage: progress.percentage,
             progress: progress.progress,
             device: progress.device,
             device_id: progress.device_id,
-            timestamp: progress.updated_at.timestamp(),
+            timestamp: progress.updated_at.as_second(),
         },
     )
 }

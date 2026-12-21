@@ -3,16 +3,22 @@ use axum::{
     extract::Path,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use laravel::container::Inject;
+use laravel::{
+    container::Inject,
+    db::{self, col},
+};
 use uuid::Uuid;
 
 use crate::{
     auth::{self, SessionJar},
-    domain::publication::{PublicationDetail, PublicationSummary},
+    domain::{
+        publication::{PublicationDetail, PublicationSummary},
+        reading_progress::ReadingProgress,
+    },
     error::AppError,
     handlers::nav::NavView,
     permissions::Permission,
-    repositories::{publications, reading_progress, user_permissions},
+    repositories::{publications, user_permissions},
     state::AppState,
 };
 
@@ -81,7 +87,17 @@ pub async fn show(
 
     let progress = match kosync_document_for_publication(&publication) {
         Some(document) => {
-            reading_progress::find_by_user_and_document(state.db(), user.id, &document).await?
+            db::table("reading_progress")
+                .select([
+                    "progress",
+                    "percentage",
+                    "device",
+                    "device_id",
+                    "updated_at",
+                ])
+                .filter(col("user_id").eq(user.id) & col("document").eq(document))
+                .first::<ReadingProgress>()
+                .await?
         }
         None => None,
     };
@@ -98,7 +114,7 @@ pub async fn show(
 }
 
 impl SyncStatusView {
-    fn from_progress(progress: Option<crate::domain::reading_progress::ReadingProgress>) -> Self {
+    fn from_progress(progress: Option<ReadingProgress>) -> Self {
         let Some(progress) = progress else {
             return Self {
                 synced: false,
@@ -115,7 +131,10 @@ impl SyncStatusView {
             percentage: format!("{:.0}%", pct_display * 100.0),
             percentage_value: pct_display * 100.0,
             device: progress.device,
-            updated_at: progress.updated_at.format("%Y-%m-%d %H:%M UTC").to_string(),
+            updated_at: progress
+                .updated_at
+                .strftime("%Y-%m-%d %H:%M UTC")
+                .to_string(),
         }
     }
 }

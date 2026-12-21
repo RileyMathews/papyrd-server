@@ -1,13 +1,10 @@
-use chrono::{DateTime, Utc};
-use uuid::Uuid;
+use laravel::{db::FromRow, time::Timestamp};
 
-#[derive(Clone, Debug)]
+#[derive(FromRow)]
 pub struct ReadingProgress {
-    pub user_id: Uuid,
-    pub document: String,
     pub progress: String,
     pub percentage: f64,
     pub device: String,
     pub device_id: Option<String>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
