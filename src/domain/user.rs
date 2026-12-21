@@ -1,12 +1,15 @@
-#![allow(dead_code)]
-
-use chrono::{DateTime, Utc};
+use laravel::{model::model, time::Timestamp};
 use uuid::Uuid;
 
-#[derive(Clone, Debug)]
+#[model]
 pub struct User {
     pub id: Uuid,
     pub username: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub normalized_username: String,
+    #[serde(skip)]
+    pub password_hash: String,
+    #[serde(skip)]
+    pub kosync_userkey_hash: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }

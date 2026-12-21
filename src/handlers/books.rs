@@ -47,14 +47,11 @@ struct SyncStatusView {
     updated_at: String,
 }
 
-pub async fn index(
-    state: Inject<AppState>,
-    SessionJar(jar): SessionJar,
-) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
     let publications = publications::list_publications().await?;
@@ -69,14 +66,13 @@ pub async fn index(
 }
 
 pub async fn show(
-    state: Inject<AppState>,
     Path(publication_id): Path<Uuid>,
     SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
     let Some(publication) = publications::find_publication_by_id(publication_id).await? else {
@@ -149,10 +145,10 @@ pub async fn delete(
     Path(publication_id): Path<Uuid>,
     SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationDelete)?;
 
     let asset_paths = publications::delete_publication(publication_id).await?;

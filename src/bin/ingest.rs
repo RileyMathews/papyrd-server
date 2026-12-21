@@ -31,7 +31,7 @@ async fn main() -> laravel::Result<()> {
         tokio::fs::create_dir_all(&ingest_root).await?;
         tokio::fs::create_dir_all(ingest_root.join("failed")).await?;
 
-        let state = state::AppState::new(config).await?;
+        let state = state::AppState::new(config)?;
 
         info!(path = %ingest_root.display(), "starting initial ingest directory scan");
         process_existing_files(&state, &ingest_root).await?;

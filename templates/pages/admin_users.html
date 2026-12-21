@@ -27,7 +27,7 @@ block content %}
     {% for user in users %}
     <tr>
       <td><strong>{{ user.username }}</strong></td>
-      <td><small>{{ user.created_at.format("%Y-%m-%d") }}</small></td>
+      <td><small>{{ user.created_at.strftime("%Y-%m-%d") }}</small></td>
       <td><a href="/admin/users/{{ user.id }}/permissions" role="button" class="outline">Permissions</a></td>
     </tr>
     {% endfor %}

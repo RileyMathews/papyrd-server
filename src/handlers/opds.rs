@@ -5,7 +5,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{SecondsFormat, Utc};
-use laravel::container::Inject;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -17,7 +16,6 @@ use crate::{
     },
     error::AppError,
     repositories::publications::{self, PublicationOrder},
-    state::AppState,
 };
 
 const OPDS_FEED_MEDIA_TYPE: &str = "application/opds+json";
@@ -28,8 +26,8 @@ pub struct PaginationParams {
     per_page: Option<i64>,
 }
 
-pub async fn root(state: Inject<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
-    require_basic_auth(state.db(), &headers).await?;
+pub async fn root(headers: HeaderMap) -> Result<Response, AppError> {
+    require_basic_auth(&headers).await?;
 
     let feed = OpdsFeed {
         metadata: FeedMetadata {
@@ -49,11 +47,10 @@ pub async fn root(state: Inject<AppState>, headers: HeaderMap) -> Result<Respons
 }
 
 pub async fn publications_feed(
-    state: Inject<AppState>,
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, AppError> {
-    require_basic_auth(state.db(), &headers).await?;
+    require_basic_auth(&headers).await?;
 
     let page = params.page.unwrap_or(1);
     let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
@@ -64,11 +61,10 @@ pub async fn publications_feed(
 }
 
 pub async fn recent_publications_feed(
-    state: Inject<AppState>,
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, AppError> {
-    require_basic_auth(state.db(), &headers).await?;
+    require_basic_auth(&headers).await?;
 
     let page = params.page.unwrap_or(1);
     let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
@@ -84,11 +80,8 @@ pub async fn recent_publications_feed(
     )
 }
 
-pub async fn authors_feed(
-    state: Inject<AppState>,
-    headers: HeaderMap,
-) -> Result<Response, AppError> {
-    require_basic_auth(state.db(), &headers).await?;
+pub async fn authors_feed(headers: HeaderMap) -> Result<Response, AppError> {
+    require_basic_auth(&headers).await?;
 
     let authors = publications::list_authors().await?;
     let navigation = authors
@@ -115,12 +108,11 @@ pub async fn authors_feed(
 }
 
 pub async fn author_publications_feed(
-    state: Inject<AppState>,
     headers: HeaderMap,
     Path(author_key): Path<String>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, AppError> {
-    require_basic_auth(state.db(), &headers).await?;
+    require_basic_auth(&headers).await?;
 
     let author_key = author_key.trim().to_lowercase();
     let Some(author_name) = publications::find_author_name(&author_key).await? else {
@@ -142,11 +134,10 @@ pub async fn author_publications_feed(
 }
 
 pub async fn publication_document(
-    state: Inject<AppState>,
     headers: HeaderMap,
     Path(publication_id): Path<Uuid>,
 ) -> Result<Response, AppError> {
-    require_basic_auth(state.db(), &headers).await?;
+    require_basic_auth(&headers).await?;
 
     let Some(publication) = publications::find_publication_by_id(publication_id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
@@ -330,8 +321,8 @@ fn opds_json_response<T: Serialize>(value: &T, content_type: &str) -> Result<Res
     Ok(response)
 }
 
-async fn require_basic_auth(db: &sqlx::PgPool, headers: &HeaderMap) -> Result<(), AppError> {
-    let user = auth::basic_auth_user(db, headers.get(header::AUTHORIZATION)).await?;
+async fn require_basic_auth(headers: &HeaderMap) -> Result<(), AppError> {
+    let user = auth::basic_auth_user(headers.get(header::AUTHORIZATION)).await?;
 
     if user.is_some() {
         Ok(())

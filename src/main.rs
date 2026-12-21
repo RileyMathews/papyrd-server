@@ -24,7 +24,7 @@ async fn serve() -> laravel::Result<()> {
     init_tracing();
 
     let config = Config::from_env()?;
-    let state = state::AppState::new(config.clone()).await?;
+    let state = state::AppState::new(config.clone())?;
     let laravel_state = state.clone();
     let laravel = migration::configure(&config.database_url)
         .with_services(move |services| {

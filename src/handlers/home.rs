@@ -1,11 +1,8 @@
 use askama::Template;
 use axum::{
-    extract::State,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use axum_extra::extract::PrivateCookieJar;
-
-use crate::{auth, error::AppError, state::AppState};
+use crate::{auth::{self, SessionJar}, error::AppError};
 
 #[derive(Template)]
 #[template(path = "pages/home.html")]
@@ -13,11 +10,8 @@ struct HomeTemplate<'a> {
     username: &'a str,
 }
 
-pub async fn index(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
-) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
