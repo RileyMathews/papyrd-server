@@ -6,6 +6,8 @@ use papyrd::{
     migration, state, web,
 };
 
+mod commands;
+
 fn main() -> laravel::Result<ExitCode> {
     let database_url = env::var("DATABASE_URL").map_err(|_| ConfigError::MissingDatabaseUrl)?;
     let address = env::var("PAPYRD_BIND_ADDRESS")
@@ -29,6 +31,9 @@ fn main() -> laravel::Result<ExitCode> {
         })
         .with_services(|services| {
             services.singleton(async |_| Ok(state::AppState::new(Config::from_env()?)?));
+        })
+        .with_commands(|commands, _| {
+            commands.add::<commands::reset_password>();
         })
         .with_routing(|routing, _| {
             routing.routes(web::laravel_routes);

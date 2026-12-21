@@ -1,6 +1,6 @@
 use argon2::{
     Argon2,
-    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
+    password_hash::{PasswordVerifier, phc::PasswordHash},
 };
 use axum::{
     extract::FromRequestParts,
@@ -8,7 +8,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, PrivateCookieJar, SameSite};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use laravel::ErrorContext;
+use laravel::{ErrorContext, hash};
 use uuid::Uuid;
 
 use crate::{domain::user::User, state::AppState};
@@ -39,36 +39,55 @@ pub fn normalize_username(input: &str) -> Option<String> {
     Some(trimmed.to_lowercase())
 }
 
-pub fn hash_password(password: &str) -> laravel::Result<String> {
-    Argon2::default()
-        .hash_password(password.as_bytes())
-        .map(|hash| hash.to_string())
-        .context("failed to hash password")
+pub fn password_validation_error(password: &str) -> Option<&'static str> {
+    if password.is_empty() {
+        Some("Password is required.")
+    } else if password.len() > hash::MAX_PASSWORD_BYTES {
+        Some("Password must be at most 72 bytes.")
+    } else if password.contains('\0') {
+        Some("Password must not contain a null character.")
+    } else {
+        None
+    }
 }
 
-pub fn verify_password(password: &str, password_hash: &str) -> laravel::Result<bool> {
-    let parsed_hash = PasswordHash::new(password_hash).context("failed to parse password hash")?;
+pub async fn hash_credentials(password: &str) -> laravel::Result<(String, String)> {
+    let password_hash = hash::make(password).await?.into_string();
+    let userkey_hash = hash::make(kosync_userkey(password)).await?.into_string();
+    Ok((password_hash, userkey_hash))
+}
 
-    Ok(Argon2::default()
-        .verify_password(password.as_bytes(), &parsed_hash)
-        .is_ok())
+async fn verify_credential(credential: &str, stored_hash: &str) -> laravel::Result<bool> {
+    if !stored_hash.starts_with("$argon2") {
+        // Laravel's bcrypt check truncates long inputs. Reject them before verification.
+        return Ok(password_validation_error(credential).is_none()
+            && hash::check(credential, stored_hash).await);
+    }
+
+    let credential = credential.to_owned();
+    let stored_hash = stored_hash.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let parsed_hash =
+            PasswordHash::new(&stored_hash).context("failed to parse password hash")?;
+        Ok(Argon2::default()
+            .verify_password(credential.as_bytes(), &parsed_hash)
+            .is_ok())
+    })
+    .await?
 }
 
 pub fn kosync_userkey(password: &str) -> String {
     format!("{:x}", md5::compute(password))
 }
 
-pub fn hash_kosync_userkey(userkey: &str) -> laravel::Result<String> {
-    hash_password(userkey)
-}
-
-pub fn verify_kosync_userkey(userkey: &str, userkey_hash: &str) -> laravel::Result<bool> {
-    verify_password(userkey, userkey_hash)
-}
-
-pub fn sign_in_jar(jar: PrivateCookieJar, user_id: Uuid, secure: bool) -> PrivateCookieJar {
+pub fn sign_in_jar(jar: PrivateCookieJar, user: &User, secure: bool) -> PrivateCookieJar {
+    // Pre-migration cookies contain only the user ID. A reset adds a version and retires them.
+    let session = match user.session_version {
+        Some(version) => format!("{}:{version}", user.id),
+        None => user.id.to_string(),
+    };
     jar.add(
-        Cookie::build((SESSION_COOKIE_NAME, user_id.to_string()))
+        Cookie::build((SESSION_COOKIE_NAME, session))
             .path("/")
             .http_only(true)
             .same_site(SameSite::Strict)
@@ -91,11 +110,60 @@ pub async fn current_user(jar: &PrivateCookieJar) -> laravel::Result<Option<User
         return Ok(None);
     };
 
-    let Ok(user_id) = Uuid::parse_str(cookie.value()) else {
+    let (user_id, version) = match cookie.value().split_once(':') {
+        Some((user_id, version)) => {
+            let Ok(version) = Uuid::parse_str(version) else {
+                return Ok(None);
+            };
+            (user_id, Some(version))
+        }
+        None => (cookie.value(), None),
+    };
+    let Ok(user_id) = Uuid::parse_str(user_id) else {
         return Ok(None);
     };
 
-    User::find(user_id).await
+    Ok(User::find(user_id)
+        .await?
+        .filter(|user| user.session_version == version))
+}
+
+pub async fn password_auth_user(
+    normalized_username: &str,
+    password: &str,
+) -> laravel::Result<Option<User>> {
+    loop {
+        let Some(mut user) = User::query()
+            .filter(User::normalized_username.eq(normalized_username))
+            .first()
+            .await?
+        else {
+            return Ok(None);
+        };
+        if !verify_credential(password, &user.password_hash).await? {
+            return Ok(None);
+        }
+        // Old accounts with passwords bcrypt can't represent keep working until an operator resets them.
+        if !user.password_hash.starts_with("$argon2")
+            || password_validation_error(password).is_some()
+        {
+            return Ok(Some(user));
+        }
+
+        let (password_hash, kosync_userkey_hash) = hash_credentials(password).await?;
+        // Update only the hash we verified. Retry authentication if another request reset or migrated it.
+        let updated = User::query()
+            .filter(User::id.eq(user.id) & User::password_hash.eq(&user.password_hash))
+            .update()
+            .password_hash(&password_hash)
+            .kosync_userkey_hash(Some(kosync_userkey_hash.as_str()))
+            .await?;
+        if updated != 0 {
+            user.password_hash = password_hash;
+            user.kosync_userkey_hash = Some(kosync_userkey_hash);
+            return Ok(Some(user));
+        }
+    }
 }
 
 pub async fn basic_auth_user(authorization: Option<&HeaderValue>) -> laravel::Result<Option<User>> {
@@ -127,19 +195,7 @@ pub async fn basic_auth_user(authorization: Option<&HeaderValue>) -> laravel::Re
         return Ok(None);
     };
 
-    let Some(user) = User::query()
-        .filter(User::normalized_username.eq(normalized_username))
-        .first()
-        .await?
-    else {
-        return Ok(None);
-    };
-
-    if !verify_password(password, &user.password_hash)? {
-        return Ok(None);
-    }
-
-    Ok(Some(user))
+    password_auth_user(&normalized_username, password).await
 }
 
 pub async fn kosync_auth_user(
@@ -160,22 +216,37 @@ pub async fn kosync_auth_user(
         return Ok(None);
     }
 
-    let Some(user) = User::query()
-        .filter(User::normalized_username.eq(normalized_username))
-        .first()
-        .await?
-    else {
-        return Ok(None);
-    };
-    let Some(userkey_hash) = user.kosync_userkey_hash.as_deref() else {
-        return Ok(None);
-    };
+    loop {
+        let Some(mut user) = User::query()
+            .filter(User::normalized_username.eq(&normalized_username))
+            .first()
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(userkey_hash) = user.kosync_userkey_hash.as_deref() else {
+            return Ok(None);
+        };
+        if !verify_credential(userkey, userkey_hash).await? {
+            return Ok(None);
+        }
+        if !userkey_hash.starts_with("$argon2") {
+            return Ok(Some(user));
+        }
 
-    if !verify_kosync_userkey(userkey, userkey_hash)? {
-        return Ok(None);
+        // Kosync provides only its own key, so it can migrate that hash but not the account password.
+        let kosync_userkey_hash = hash::make(userkey).await?.into_string();
+        // If a reset or another migration changed the key, verify against the new hash before accepting it.
+        let updated = User::query()
+            .filter(User::id.eq(user.id) & User::kosync_userkey_hash.eq(userkey_hash))
+            .update()
+            .kosync_userkey_hash(Some(kosync_userkey_hash.as_str()))
+            .await?;
+        if updated != 0 {
+            user.kosync_userkey_hash = Some(kosync_userkey_hash);
+            return Ok(Some(user));
+        }
     }
-
-    Ok(Some(user))
 }
 
 fn header_value_str(value: Option<&HeaderValue>) -> Option<&str> {

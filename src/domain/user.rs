@@ -10,6 +10,8 @@ pub struct User {
     pub password_hash: String,
     #[serde(skip)]
     pub kosync_userkey_hash: Option<String>,
+    #[serde(skip)]
+    pub session_version: Option<Uuid>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
