@@ -1,94 +1,61 @@
-use sqlx::{Executor, PgPool, Postgres, Row};
+use laravel::db::{self, col, values};
 use uuid::Uuid;
 
 use crate::permissions::{Permission, PermissionSet};
 
-pub async fn list_permissions_for_user(
-    db: &PgPool,
-    user_id: Uuid,
-) -> Result<Vec<Permission>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"
-        select permission::text as permission
-        from user_permissions
-        where user_id = $1
-        order by permission
-        "#,
-    )
-    .bind(user_id)
-    .fetch_all(db)
-    .await?;
+pub async fn permission_set_for_user(user_id: Uuid) -> laravel::Result<PermissionSet> {
+    let permissions = db::table("user_permissions")
+        .filter(col("user_id").eq(user_id))
+        .pluck::<String>("permission")
+        .await?;
 
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| Permission::parse(row.get("permission")))
-        .collect())
+    Ok(PermissionSet::new(
+        permissions
+            .iter()
+            .filter_map(|value| Permission::parse(value)),
+    ))
 }
 
-pub async fn permission_set_for_user(
-    db: &PgPool,
-    user_id: Uuid,
-) -> Result<PermissionSet, sqlx::Error> {
-    let permissions = list_permissions_for_user(db, user_id).await?;
-
-    Ok(PermissionSet::new(permissions))
-}
-
-pub async fn grant_permissions<'e, E>(
-    executor: E,
+pub async fn grant_permissions(
     user_id: Uuid,
     permissions: &[Permission],
-    granted_by_user_id: Option<Uuid>,
-) -> Result<(), sqlx::Error>
-where
-    E: Executor<'e, Database = Postgres>,
-{
-    if permissions.is_empty() {
-        return Ok(());
-    }
-
-    let permission_values = permissions
+    granted_by_user_id: Uuid,
+) -> laravel::Result<()> {
+    let rows: Vec<_> = permissions
         .iter()
-        .map(|permission| permission.as_str())
-        .collect::<Vec<_>>();
-
-    sqlx::query(
-        r#"
-        insert into user_permissions (user_id, permission, granted_by_user_id)
-        select $1, permissions.permission::permission, $3
-        from unnest($2::text[]) as permissions(permission)
-        on conflict do nothing
-        "#,
-    )
-    .bind(user_id)
-    .bind(permission_values)
-    .bind(granted_by_user_id)
-    .execute(executor)
-    .await?;
-
+        .map(|permission| {
+            values! {
+                user_id: user_id,
+                permission: permission.as_str(),
+                granted_by_user_id: granted_by_user_id,
+            }
+        })
+        .collect();
+    db::table("user_permissions").insert_or_ignore(rows).await?;
     Ok(())
 }
 
 pub async fn set_permissions_for_user(
-    db: &PgPool,
     user_id: Uuid,
     permissions: &[Permission],
     granted_by_user_id: Uuid,
-) -> Result<(), sqlx::Error> {
-    let mut transaction = db.begin().await?;
+) -> laravel::Result<bool> {
+    db::transaction(async |_| {
+        let user = db::table("users")
+            .filter(col("id").eq(user_id))
+            .lock_for_update()
+            .value::<Uuid>("id")
+            .await?;
+        if user.is_none() {
+            return Ok(false);
+        }
 
-    sqlx::query("delete from user_permissions where user_id = $1")
-        .bind(user_id)
-        .execute(&mut *transaction)
-        .await?;
-
-    grant_permissions(
-        &mut *transaction,
-        user_id,
-        permissions,
-        Some(granted_by_user_id),
-    )
-    .await?;
-
-    transaction.commit().await
+        db::table("user_permissions")
+            .filter(col("user_id").eq(user_id))
+            .delete()
+            .await?;
+        grant_permissions(user_id, permissions, granted_by_user_id).await?;
+        Ok(true)
+    })
+    .await
 }

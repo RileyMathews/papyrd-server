@@ -1,16 +1,14 @@
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::{HeaderMap, HeaderValue, Response, StatusCode, header},
+use axum::{Json as AxumJson, extract::Path};
+use laravel::{
+    db::{self, col, excluded, values},
+    http::{HeaderMap, IntoResponse, Json, Response, StatusCode, header},
+    time::Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     auth,
     domain::{reading_progress::ReadingProgress, user::User},
-    error::AppError,
-    repositories::reading_progress,
-    state::AppState,
 };
 
 const KOSYNC_MEDIA_TYPE: &str = "application/vnd.koreader.v1+json";
@@ -68,127 +66,151 @@ struct ErrorResponse<'a> {
 #[derive(Serialize)]
 struct EmptyResponse {}
 
-pub async fn register() -> Result<Response<axum::body::Body>, AppError> {
+pub async fn register() -> Response {
     kosync_json_response(
         StatusCode::PAYMENT_REQUIRED,
-        &ErrorResponse {
+        ErrorResponse {
             code: ERROR_USER_REGISTRATION_DISABLED,
             message: "User registration is disabled.",
         },
     )
 }
 
-pub async fn authorize(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Response<axum::body::Body>, AppError> {
-    if require_kosync_user(state, &headers).await?.is_none() {
-        return kosync_unauthorized_response();
+pub async fn authorize(headers: HeaderMap) -> laravel::Result<Response> {
+    if require_kosync_user(&headers).await?.is_none() {
+        return Ok(kosync_unauthorized_response());
     }
 
-    kosync_json_response(StatusCode::OK, &AuthorizeResponse { authorized: "OK" })
+    Ok(kosync_json_response(
+        StatusCode::OK,
+        AuthorizeResponse { authorized: "OK" },
+    ))
 }
 
 pub async fn update_progress(
-    State(state): State<AppState>,
     headers: HeaderMap,
-    Json(request): Json<UpdateProgressRequest>,
-) -> Result<Response<axum::body::Body>, AppError> {
-    let Some(user) = require_kosync_user(state.clone(), &headers).await? else {
-        return kosync_unauthorized_response();
+    AxumJson(request): AxumJson<UpdateProgressRequest>,
+) -> laravel::Result<Response> {
+    let Some(user) = require_kosync_user(&headers).await? else {
+        return Ok(kosync_unauthorized_response());
     };
 
     if !valid_document(&request.document) {
-        return kosync_json_response(
+        return Ok(kosync_json_response(
             StatusCode::FORBIDDEN,
-            &ErrorResponse {
+            ErrorResponse {
                 code: ERROR_DOCUMENT_FIELD_MISSING,
                 message: "Field 'document' not provided.",
             },
-        );
+        ));
     }
 
     if !valid_progress_update(&request) {
-        return kosync_json_response(
+        return Ok(kosync_json_response(
             StatusCode::FORBIDDEN,
-            &ErrorResponse {
+            ErrorResponse {
                 code: ERROR_INVALID_FIELDS,
                 message: "Invalid request",
             },
-        );
+        ));
     }
 
-    let stored = reading_progress::upsert(
-        state.db(),
-        &ReadingProgress {
-            user_id: user.id,
-            document: request.document,
-            progress: request.progress,
-            percentage: request.percentage,
-            device: request.device,
-            device_id: request.device_id.filter(|value| !value.trim().is_empty()),
-            updated_at: chrono::Utc::now(),
-        },
-    )
+    let device_id = request
+        .device_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let updated_at = db::transaction(async |_| {
+        let progress = db::table("reading_progress");
+        progress
+            .upsert(
+                values! {
+                    user_id: user.id,
+                    document: &request.document,
+                    progress: &request.progress,
+                    percentage: request.percentage,
+                    device: &request.device,
+                    device_id: device_id,
+                },
+                ["user_id", "document"],
+                values! {
+                    progress: excluded("progress"),
+                    percentage: excluded("percentage"),
+                    device: excluded("device"),
+                    device_id: excluded("device_id"),
+                    updated_at: db::raw!("CURRENT_TIMESTAMP"),
+                },
+            )
+            .await?;
+
+        progress
+            .filter(col("user_id").eq(user.id) & col("document").eq(&request.document))
+            .value::<Timestamp>("updated_at")
+            .await?
+            .ok_or_else(|| laravel::Error::msg("Reading progress timestamp missing after upsert"))
+    })
     .await?;
 
-    kosync_json_response(
+    Ok(kosync_json_response(
         StatusCode::OK,
-        &UpdateProgressResponse {
-            document: &stored.document,
-            timestamp: stored.updated_at.timestamp(),
+        UpdateProgressResponse {
+            document: &request.document,
+            timestamp: updated_at.as_second(),
         },
-    )
+    ))
 }
 
 pub async fn get_progress(
-    State(state): State<AppState>,
     headers: HeaderMap,
     Path(document): Path<String>,
-) -> Result<Response<axum::body::Body>, AppError> {
-    let Some(user) = require_kosync_user(state.clone(), &headers).await? else {
-        return kosync_unauthorized_response();
+) -> laravel::Result<Response> {
+    let Some(user) = require_kosync_user(&headers).await? else {
+        return Ok(kosync_unauthorized_response());
     };
 
     if !valid_document(&document) {
-        return kosync_json_response(
+        return Ok(kosync_json_response(
             StatusCode::FORBIDDEN,
-            &ErrorResponse {
+            ErrorResponse {
                 code: ERROR_DOCUMENT_FIELD_MISSING,
                 message: "Field 'document' not provided.",
             },
-        );
+        ));
     }
 
-    let Some(progress) =
-        reading_progress::find_by_user_and_document(state.db(), user.id, &document).await?
+    let Some(progress) = db::table("reading_progress")
+        .select([
+            "progress",
+            "percentage",
+            "device",
+            "device_id",
+            "updated_at",
+        ])
+        .filter(col("user_id").eq(user.id) & col("document").eq(&document))
+        .first::<ReadingProgress>()
+        .await?
     else {
-        return kosync_json_response(StatusCode::OK, &EmptyResponse {});
+        return Ok(kosync_json_response(StatusCode::OK, EmptyResponse {}));
     };
 
-    kosync_json_response(
+    Ok(kosync_json_response(
         StatusCode::OK,
-        &GetProgressResponse {
-            document: progress.document,
+        GetProgressResponse {
+            document,
             percentage: progress.percentage,
             progress: progress.progress,
             device: progress.device,
             device_id: progress.device_id,
-            timestamp: progress.updated_at.timestamp(),
+            timestamp: progress.updated_at.as_second(),
         },
-    )
+    ))
 }
 
-pub async fn healthcheck() -> Result<Response<axum::body::Body>, AppError> {
-    kosync_json_response(StatusCode::OK, &HealthcheckResponse { state: "OK" })
+pub async fn healthcheck() -> Response {
+    kosync_json_response(StatusCode::OK, HealthcheckResponse { state: "OK" })
 }
 
-async fn require_kosync_user(
-    state: AppState,
-    headers: &HeaderMap,
-) -> Result<Option<User>, AppError> {
+async fn require_kosync_user(headers: &HeaderMap) -> laravel::Result<Option<User>> {
     auth::kosync_auth_user(
-        state.db(),
         headers.get(KOSYNC_AUTH_USER_HEADER),
         headers.get(KOSYNC_AUTH_KEY_HEADER),
     )
@@ -206,27 +228,21 @@ fn valid_progress_update(request: &UpdateProgressRequest) -> bool {
         && (0.0..=1.0).contains(&request.percentage)
 }
 
-fn kosync_unauthorized_response() -> Result<Response<axum::body::Body>, AppError> {
+fn kosync_unauthorized_response() -> Response {
     kosync_json_response(
         StatusCode::UNAUTHORIZED,
-        &ErrorResponse {
+        ErrorResponse {
             code: ERROR_UNAUTHORIZED_USER,
             message: "Unauthorized",
         },
     )
 }
 
-fn kosync_json_response<T: Serialize>(
-    status: StatusCode,
-    value: &T,
-) -> Result<Response<axum::body::Body>, AppError> {
-    let body =
-        serde_json::to_vec(value).map_err(|error| std::io::Error::other(error.to_string()))?;
-    let mut response = Response::new(axum::body::Body::from(body));
-    *response.status_mut() = status;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(KOSYNC_MEDIA_TYPE),
-    );
-    Ok(response)
+fn kosync_json_response(status: StatusCode, value: impl Serialize) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, KOSYNC_MEDIA_TYPE)],
+        Json(value),
+    )
+        .into_response()
 }

@@ -18,10 +18,12 @@
           </li>
         </ul>
         <ul>
-          {% block header_nav %}
+          {% if nav is defined %}
+          {% include "partials.app_nav" %}
+          {% else %}
           <li><a href="/signin" class="nav-link contrast">Sign in</a></li>
           <li><a href="/signup" class="nav-link contrast">Sign up</a></li>
-          {% endblock %}
+          {% endif %}
         </ul>
       </nav>
     </header>

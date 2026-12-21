@@ -1,0 +1,27 @@
+  <title>{{ publication.title }}</title>
+  <id>{{ publication.atom_id }}</id>
+  <updated>{{ publication.updated }}</updated>
+{% for author in publication.authors %}
+  <author>
+    <name>{{ author }}</name>
+  </author>
+{% endfor %}
+  <dc:identifier>{{ publication.source_identifier }}</dc:identifier>
+{% for contributor in publication.contributors %}
+  <contributor>
+    <name>{{ contributor }}</name>
+  </contributor>
+{% endfor %}
+{% if publication.self_href %}
+  <link rel="self" href="{{ publication.self_href }}" type="{{ entry_media_type }}"/>
+{% endif %}
+{% if publication.alternate_href %}
+  <link rel="alternate" href="{{ publication.alternate_href }}" type="{{ entry_media_type }}" title="{{ publication.alternate_title }}"/>
+{% endif %}
+{% if publication.cover_href %}
+  <link rel="{{ image_rel }}" href="{{ publication.cover_href }}" type="{{ publication.cover_media_type }}"/>
+  <link rel="{{ thumbnail_rel }}" href="{{ publication.cover_href }}" type="{{ publication.cover_media_type }}"/>
+{% endif %}
+{% if publication.acquisition_href %}
+  <link rel="{{ acquisition_rel }}" href="{{ publication.acquisition_href }}" type="application/epub+zip"/>
+{% endif %}

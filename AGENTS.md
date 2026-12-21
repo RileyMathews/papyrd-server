@@ -22,3 +22,6 @@ branches.
 Most of our routes are going to be simple CRUD apps and most logic can live in handlers.
 I will direct you on if and when we need to abstract out some trickier business logic.
 Otherwise prefer clear direct procedural code in handlers over 'clean architecture'.
+
+# Rules
+By default do not add comments/readme/documentation unless specifically told to.

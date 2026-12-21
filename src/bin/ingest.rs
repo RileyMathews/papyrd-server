@@ -7,66 +7,98 @@ use notify::{Config as NotifyConfig, EventKind, RecommendedWatcher, RecursiveMod
 use papyrd::{
     config::Config,
     ingest::{self, IngestError},
-    state,
+    migration, state,
 };
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> laravel::Result<()> {
     init_tracing();
 
     let config = Config::from_env()?;
-    let ingest_root = config.ingest_root.clone();
-    tokio::fs::create_dir_all(&ingest_root).await?;
-    tokio::fs::create_dir_all(ingest_root.join("failed")).await?;
-
-    let state = state::AppState::new(config).await?;
-
-    info!(path = %ingest_root.display(), "starting initial ingest directory scan");
-    process_existing_files(&state, &ingest_root).await?;
-    info!(path = %ingest_root.display(), "initial ingest directory scan completed");
-
-    let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
-    let mut watcher = RecommendedWatcher::new(
-        move |result: Result<notify::Event, notify::Error>| match result {
-            Ok(event) => {
-                debug!(kind = ?event.kind, paths = ?event.paths, "watch event received");
-
-                if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
-                    debug!(kind = ?event.kind, "ignoring non create/modify watch event");
-                    return;
-                }
-
-                for path in event.paths {
-                    debug!(path = %path.display(), "queueing file from watch event");
-                    let _ = tx.send(path);
-                }
-            }
-            Err(error) => {
-                error!(error = ?error, "file watch event error");
-            }
-        },
-        NotifyConfig::default(),
-    )?;
-
-    watcher.watch(&ingest_root, RecursiveMode::NonRecursive)?;
-
-    info!(path = %ingest_root.display(), "starting ingest watcher");
-
-    while let Some(path) = rx.recv().await {
-        if !is_epub(&path) {
-            debug!(path = %path.display(), "ignoring non-epub path");
-            continue;
-        }
-
-        debug!(path = %path.display(), "processing watched epub path");
-        if let Err(error) = process_file(&state, &ingest_root, &path).await {
-            error!(path = %path.display(), error = ?error, "failed to process ingest file");
-        }
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        _ = &mut shutdown => return Ok(()),
+        result = migration::wait_for_schema(&config.database_url) => result?,
     }
 
-    Ok(())
+    let app = migration::configure(&config.database_url).try_create()?;
+    app.boot().await?;
+    app.scope(async || {
+        let ingest_root = config.ingest_root.clone();
+        tokio::fs::create_dir_all(&ingest_root).await?;
+        tokio::fs::create_dir_all(ingest_root.join("failed")).await?;
+
+        let state = state::AppState::new(config)?;
+
+        info!(path = %ingest_root.display(), "starting initial ingest directory scan");
+        process_existing_files(&state, &ingest_root).await?;
+        info!(path = %ingest_root.display(), "initial ingest directory scan completed");
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
+        let mut watcher = RecommendedWatcher::new(
+            move |result: Result<notify::Event, notify::Error>| match result {
+                Ok(event) => {
+                    debug!(kind = ?event.kind, paths = ?event.paths, "watch event received");
+
+                    if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
+                        debug!(kind = ?event.kind, "ignoring non create/modify watch event");
+                        return;
+                    }
+
+                    for path in event.paths {
+                        debug!(path = %path.display(), "queueing file from watch event");
+                        let _ = tx.send(path);
+                    }
+                }
+                Err(error) => {
+                    error!(error = ?error, "file watch event error");
+                }
+            },
+            NotifyConfig::default(),
+        )?;
+
+        watcher.watch(&ingest_root, RecursiveMode::NonRecursive)?;
+
+        info!(path = %ingest_root.display(), "starting ingest watcher");
+
+        while let Some(path) = tokio::select! {
+            _ = &mut shutdown => None,
+            path = rx.recv() => path,
+        } {
+            if !is_epub(&path) {
+                debug!(path = %path.display(), "ignoring non-epub path");
+                continue;
+            }
+
+            debug!(path = %path.display(), "processing watched epub path");
+            if let Err(error) = process_file(&state, &ingest_root, &path).await {
+                error!(path = %path.display(), error = ?error, "failed to process ingest file");
+            }
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {},
+        _ = terminate => {},
+    }
 }
 
 async fn process_existing_files(

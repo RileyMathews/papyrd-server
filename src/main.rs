@@ -1,57 +1,41 @@
-use papyrd::{config::Config, state, web};
-use tracing::info;
+use std::{env, net::SocketAddr, process::ExitCode};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    init_tracing();
+use laravel::config::{cors::Allowed, filesystems::LocalDisk};
+use papyrd::{
+    config::{Config, ConfigError, storage_root_from_env},
+    migration, state, web,
+};
 
-    let config = Config::from_env()?;
-    let state = state::AppState::new(config.clone()).await?;
-    let app = web::app(state);
-    let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
+fn main() -> laravel::Result<ExitCode> {
+    let database_url = env::var("DATABASE_URL").map_err(|_| ConfigError::MissingDatabaseUrl)?;
+    let address = env::var("PAPYRD_BIND_ADDRESS")
+        .as_deref()
+        .unwrap_or("127.0.0.1:3000")
+        .parse::<SocketAddr>()
+        .map_err(ConfigError::from)?;
+    let media_root = std::path::absolute(storage_root_from_env().join("media"))?;
 
-    info!(address = %config.bind_address, "starting server");
-
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-
-    Ok(())
-}
-
-fn init_tracing() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "papyrd=debug,tower_http=debug".into()),
-        )
-        .with_target(false)
-        .compact()
-        .init();
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-
-    info!("shutdown signal received");
+    Ok(migration::configure(&database_url)
+        .with_config(move |config, _| {
+            config.server.host = address.ip().to_string();
+            config.server.port = address.port();
+            config
+                .filesystems
+                .add_disk("media", LocalDisk::new(media_root));
+            config.cors.paths = vec!["*".into()];
+            config.cors.headers = Allowed::only(["accept", "authorization", "content-type"]);
+            config.cors.methods =
+                Allowed::only(["GET", "POST", "OPTIONS", "HEAD", "PUT", "PATCH", "DELETE"]);
+        })
+        .with_services(|services| {
+            services.singleton(async |_| Ok(state::AppState::new(Config::from_env()?)?));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(web::laravel_routes);
+        })
+        .with_middleware(|middleware, _| web::middleware(middleware))
+        .with_views(|views, _| {
+            views.engine("xml", laravel::view::MiniJinja::new());
+        })
+        .run())
 }

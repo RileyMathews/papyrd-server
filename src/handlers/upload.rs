@@ -1,14 +1,14 @@
-use askama::Template;
-use axum::{
-    body::Bytes,
-    extract::{Multipart, State},
-    response::{Html, IntoResponse, Redirect, Response},
+use axum::{body::Bytes, extract::Multipart, response::Redirect};
+use laravel::{
+    ErrorContext,
+    container::Inject,
+    http::{IntoResponse, Response},
+    view::{data, view},
 };
-use axum_extra::extract::PrivateCookieJar;
+use serde::Serialize;
 
 use crate::{
-    auth,
-    error::AppError,
+    auth::{self, SessionJar},
     handlers::nav::NavView,
     ingest::{self, IngestError},
     permissions::Permission,
@@ -16,24 +16,14 @@ use crate::{
     state::AppState,
 };
 
-#[derive(Template)]
-#[template(path = "pages/upload.html")]
-struct UploadTemplate<'a> {
-    error: Option<&'a str>,
-    summary: Option<UploadSummary>,
-    results: Vec<UploadResult>,
-    nav: NavView,
-    active_nav: &'static str,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Serialize)]
 struct UploadSummary {
     uploaded_count: usize,
     duplicate_count: usize,
     failed_count: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize)]
 struct UploadResult {
     filename: String,
     title: Option<String>,
@@ -42,29 +32,36 @@ struct UploadResult {
     message: String,
 }
 
-pub async fn upload_form(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
-) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+pub async fn upload_form(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationUpload)?;
     let nav = NavView::from_permissions(&permissions);
 
-    render_upload(nav, None, None, Vec::new())
+    Ok(view(
+        "pages.upload",
+        data! {
+            error => (),
+            summary => (),
+            results => Vec::<UploadResult>::new(),
+            nav,
+            active_nav => "upload",
+        },
+    )
+    .into_response())
 }
 
 pub async fn upload(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     mut multipart: Multipart,
-) -> Result<Response, AppError> {
-    let Some(user) = auth::current_user(state.db(), &jar).await? else {
+) -> laravel::Result<Response> {
+    let Some(user) = auth::current_user(&jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
-    let permissions = user_permissions::permission_set_for_user(state.db(), user.id).await?;
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationUpload)?;
     let nav = NavView::from_permissions(&permissions);
 
@@ -73,7 +70,7 @@ pub async fn upload(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|_| std::io::Error::other("failed to read multipart field"))?
+        .context("failed to read multipart field")?
     {
         if !matches!(field.name(), Some("epubs") | Some("epub")) {
             continue;
@@ -91,7 +88,7 @@ pub async fn upload(
         let bytes = field
             .bytes()
             .await
-            .map_err(|_| std::io::Error::other("failed to read multipart body"))?;
+            .context("failed to read multipart body")?;
 
         if !has_filename && bytes.is_empty() {
             continue;
@@ -102,16 +99,10 @@ pub async fn upload(
         );
     }
 
-    if results.is_empty() {
-        return render_upload(
-            nav,
-            Some("Choose one or more EPUB files to upload."),
-            None,
-            results,
-        );
-    }
-
-    let summary = UploadSummary {
+    let error = results
+        .is_empty()
+        .then_some("Choose one or more EPUB files to upload.");
+    let summary = (!results.is_empty()).then(|| UploadSummary {
         uploaded_count: results
             .iter()
             .filter(|result| result.status_class == "success")
@@ -124,9 +115,13 @@ pub async fn upload(
             .iter()
             .filter(|result| result.status_class == "error")
             .count(),
-    };
+    });
 
-    render_upload(nav, None, Some(summary), results)
+    Ok(view(
+        "pages.upload",
+        data! { error, summary, results, nav, active_nav => "upload" },
+    )
+    .into_response())
 }
 
 async fn upload_result_for_file(
@@ -134,7 +129,7 @@ async fn upload_result_for_file(
     filename: String,
     original_filename: Option<String>,
     bytes: Bytes,
-) -> Result<UploadResult, AppError> {
+) -> laravel::Result<UploadResult> {
     if bytes.is_empty() {
         return Ok(UploadResult {
             filename,
@@ -169,21 +164,4 @@ async fn upload_result_for_file(
         }),
         Err(IngestError::App(error)) => Err(error),
     }
-}
-
-fn render_upload(
-    nav: NavView,
-    error: Option<&str>,
-    summary: Option<UploadSummary>,
-    results: Vec<UploadResult>,
-) -> Result<Response, AppError> {
-    let html = UploadTemplate {
-        error,
-        summary,
-        results,
-        nav,
-        active_nav: "upload",
-    }
-    .render()?;
-    Ok(Html(html).into_response())
 }

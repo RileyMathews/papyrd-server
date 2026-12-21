@@ -1,6 +1,6 @@
 use crate::permissions::{Permission, PermissionSet};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct NavView {
     pub can_edit_permissions: bool,
     pub can_invite_users: bool,
@@ -18,3 +18,4 @@ impl NavView {
         }
     }
 }
+use serde::Serialize;

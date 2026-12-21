@@ -1,12 +1,11 @@
 use std::path::Path;
 
+use laravel::db::{self, col};
 use uuid::Uuid;
 
 use crate::{
     domain::publication::{NewPublication, NewPublicationAsset},
-    epub,
-    error::AppError,
-    kosync_hash,
+    epub, kosync_hash,
     repositories::publications,
     state::AppState,
 };
@@ -20,7 +19,7 @@ pub struct IngestedEpub {
 pub enum IngestError {
     Duplicate,
     Invalid(String),
-    App(AppError),
+    App(laravel::Error),
 }
 
 pub async fn ingest_epub(
@@ -31,9 +30,10 @@ pub async fn ingest_epub(
     let parsed =
         epub::parse_metadata(bytes).map_err(|error| IngestError::Invalid(error.to_string()))?;
 
-    if publications::source_identifier_exists(state.db(), &parsed.source_identifier)
+    if db::table("publications")
+        .filter(col("source_identifier").eq(&parsed.source_identifier))
+        .exists()
         .await
-        .map_err(AppError::from)
         .map_err(IngestError::App)?
     {
         return Err(IngestError::Duplicate);
@@ -92,7 +92,7 @@ pub async fn ingest_epub(
         },
     };
 
-    if let Err(error) = publications::create_publication(state.db(), &publication).await {
+    if let Err(error) = publications::create_publication(&publication).await {
         let _ = tokio::fs::remove_file(&absolute_path).await;
         if let Some((_, _, cover_absolute_path)) = &cover_file {
             let _ = tokio::fs::remove_file(cover_absolute_path).await;
@@ -102,13 +102,13 @@ pub async fn ingest_epub(
             return Err(IngestError::Duplicate);
         }
 
-        return Err(IngestError::App(error.into()));
+        return Err(IngestError::App(error));
     }
 
     Ok(IngestedEpub { title })
 }
 
-async fn write_upload(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+async fn write_upload(path: &Path, bytes: &[u8]) -> laravel::Result<()> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -117,11 +117,10 @@ async fn write_upload(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     Ok(())
 }
 
-fn is_duplicate_source_identifier_error(error: &sqlx::Error) -> bool {
-    match error {
-        sqlx::Error::Database(database_error) => {
-            database_error.constraint() == Some("publications_source_identifier_key")
-        }
-        _ => false,
-    }
+fn is_duplicate_source_identifier_error(error: &laravel::Error) -> bool {
+    matches!(
+        error.downcast_ref::<laravel::db::DatabaseError>(),
+        Some(laravel::db::DatabaseError::Database(error))
+            if error.constraint.as_deref() == Some("publications_source_identifier_key")
+    )
 }

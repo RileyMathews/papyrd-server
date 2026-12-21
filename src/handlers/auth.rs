@@ -1,19 +1,18 @@
-use askama::Template;
-use axum::{
-    Form,
-    extract::{Query, State},
-    http::StatusCode,
-    response::{Html, IntoResponse, Redirect, Response},
+use axum::{Form, extract::Query, http::StatusCode, response::Redirect};
+use laravel::{
+    container::Inject,
+    db::{self, col, values},
+    http::{IntoResponse, Response},
+    model::create,
+    view::{data, view},
 };
-use axum_extra::extract::PrivateCookieJar;
-use serde::Deserialize;
-use sqlx::Error as SqlxError;
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    auth,
-    error::AppError,
+    auth::{self, SessionJar},
+    domain::user::User,
     permissions::Permission,
-    repositories::{signup_invites, user_permissions, users},
+    repositories::{signup_invites, user_permissions},
     state::AppState,
 };
 
@@ -30,37 +29,19 @@ pub struct SignupQuery {
     invite: Option<String>,
 }
 
-#[derive(Template)]
-#[template(path = "pages/signup.html")]
-struct SignupTemplate<'a> {
-    username: &'a str,
-    error: Option<&'a str>,
-    signup_closed: bool,
-    initial_setup: bool,
-    invite_key: Option<&'a str>,
-    invite_unlocked: bool,
-    invalid_invite: bool,
-}
-
+#[derive(Serialize)]
 struct SignupAvailability {
     signup_closed: bool,
     initial_setup: bool,
     invite_unlocked: bool,
 }
 
-#[derive(Template)]
-#[template(path = "pages/signin.html")]
-struct SigninTemplate<'a> {
-    username: &'a str,
-    error: Option<&'a str>,
-}
-
 pub async fn signup_form(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Query(query): Query<SignupQuery>,
-    jar: PrivateCookieJar,
-) -> Result<Response, AppError> {
-    if auth::current_user(state.db(), &jar).await?.is_some() {
+    SessionJar(jar): SessionJar,
+) -> laravel::Result<Response> {
+    if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
@@ -72,271 +53,256 @@ pub async fn signup_form(
         StatusCode::OK
     };
 
-    let html = SignupTemplate {
-        username: "",
-        error: None,
-        signup_closed: signup_availability.signup_closed,
-        initial_setup: signup_availability.initial_setup,
-        invite_key: invite_key.as_deref(),
-        invite_unlocked: signup_availability.invite_unlocked,
-        invalid_invite: signup_availability.signup_closed && invite_key.is_some(),
-    }
-    .render()?;
-
-    Ok((status, Html(html)).into_response())
+    Ok(view(
+        "pages.signup",
+        data! {
+            username => "",
+            error => (),
+            invalid_invite => signup_availability.signup_closed && invite_key.is_some(),
+            availability => signup_availability,
+            invite_key,
+        },
+    )
+    .with_status(status)
+    .into_response())
 }
 
 pub async fn signup(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     Form(form): Form<AuthForm>,
-) -> Result<Response, AppError> {
-    if auth::current_user(state.db(), &jar).await?.is_some() {
+) -> laravel::Result<Response> {
+    if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
     let invite_key = normalize_invite_key(form.invite.as_deref());
     let signup_availability = signup_availability(&state, invite_key.as_deref()).await?;
     if signup_availability.signup_closed {
-        let html = SignupTemplate {
-            username: "",
-            error: None,
-            signup_closed: true,
-            initial_setup: signup_availability.initial_setup,
-            invite_key: invite_key.as_deref(),
-            invite_unlocked: false,
-            invalid_invite: invite_key.is_some(),
-        }
-        .render()?;
-
-        return Ok((StatusCode::FORBIDDEN, Html(html)).into_response());
+        return Ok(view(
+            "pages.signup",
+            data! {
+                username => "",
+                error => (),
+                invalid_invite => invite_key.is_some(),
+                availability => signup_availability,
+                invite_key,
+            },
+        )
+        .with_status(StatusCode::FORBIDDEN)
+        .into_response());
     }
 
     let username = form.username.trim();
     let password = form.password.trim();
-    let Some(normalized_username) = auth::normalize_username(username) else {
-        let html = SignupTemplate {
-            username,
-            error: Some("Username is required."),
-            signup_closed: false,
-            initial_setup: signup_availability.initial_setup,
-            invite_key: invite_key.as_deref(),
-            invite_unlocked: signup_availability.invite_unlocked,
-            invalid_invite: false,
+    let normalized_username = match auth::normalize_username(username) {
+        Some(normalized_username) if !password.is_empty() => normalized_username,
+        invalid => {
+            let error = if invalid.is_none() {
+                "Username is required."
+            } else {
+                "Password is required."
+            };
+            return Ok(view(
+                "pages.signup",
+                data! {
+                    username, error, availability => signup_availability, invite_key, invalid_invite => false,
+                },
+            )
+            .into_response());
         }
-        .render()?;
-
-        return Ok(Html(html).into_response());
     };
 
-    if password.is_empty() {
-        let html = SignupTemplate {
-            username,
-            error: Some("Password is required."),
-            signup_closed: false,
-            initial_setup: signup_availability.initial_setup,
-            invite_key: invite_key.as_deref(),
-            invite_unlocked: signup_availability.invite_unlocked,
-            invalid_invite: false,
-        }
-        .render()?;
-
-        return Ok(Html(html).into_response());
-    }
-
-    if users::find_user_by_normalized_username(state.db(), &normalized_username)
+    if User::query()
+        .filter(User::normalized_username.eq(&normalized_username))
+        .exists()
         .await?
-        .is_some()
     {
-        let html = SignupTemplate {
-            username,
-            error: Some("That username is already taken."),
-            signup_closed: false,
-            initial_setup: signup_availability.initial_setup,
-            invite_key: invite_key.as_deref(),
-            invite_unlocked: signup_availability.invite_unlocked,
-            invalid_invite: false,
-        }
-        .render()?;
-
-        return Ok(Html(html).into_response());
+        return Ok(view(
+            "pages.signup",
+            data! {
+                username,
+                error => "That username is already taken.",
+                availability => signup_availability,
+                invite_key,
+                invalid_invite => false,
+            },
+        )
+        .into_response());
     }
 
     let password_hash = auth::hash_password(password)?;
     let kosync_userkey_hash = auth::hash_kosync_userkey(&auth::kosync_userkey(password))?;
-    let created_result = if signup_availability.initial_setup {
-        create_initial_setup_user(
-            &state,
-            username,
-            &normalized_username,
-            &password_hash,
-            &kosync_userkey_hash,
-        )
-        .await
-        .map(Some)
-    } else if signup_availability.invite_unlocked {
-        let Some(invite_key) = invite_key.as_deref() else {
-            let html = SignupTemplate {
-                username,
-                error: None,
-                signup_closed: true,
-                initial_setup: false,
-                invite_key: None,
-                invite_unlocked: false,
-                invalid_invite: false,
+    let mut transaction = db::begin().await?;
+    let created_result = transaction
+        .scope(async |transaction| {
+            let initial_setup = if signup_availability.initial_setup {
+                transaction
+                    .query("lock table users in share row exclusive mode")
+                    .statement()
+                    .await?;
+                !User::query().exists().await?
+            } else {
+                false
+            };
+            if signup_availability.initial_setup
+                && !initial_setup
+                && state.disable_signup_after_first_user()
+            {
+                return Ok(None);
             }
-            .render()?;
 
-            return Ok((StatusCode::FORBIDDEN, Html(html)).into_response());
-        };
-
-        create_invited_user(
-            &state,
-            invite_key,
-            username,
-            &normalized_username,
-            &password_hash,
-            &kosync_userkey_hash,
-        )
-        .await
-    } else {
-        users::create_user(
-            state.db(),
-            username,
-            &normalized_username,
-            &password_hash,
-            &kosync_userkey_hash,
-        )
-        .await
-        .map(Some)
-    };
+            let user = create!(User {
+                username,
+                normalized_username,
+                password_hash,
+                kosync_userkey_hash,
+            })
+            .await?;
+            if initial_setup {
+                user_permissions::grant_permissions(user.id, &Permission::ALL, user.id).await?;
+            } else if let Some(key) = invite_key
+                .as_deref()
+                .filter(|_| signup_availability.invite_unlocked)
+            {
+                let claimed = signup_invites::open()
+                    .filter(col("invite_key").eq(key))
+                    .update(values! { used_at: db::raw!("now()"), used_by_user_id: user.id })
+                    .await?;
+                if claimed == 0 {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(user))
+        })
+        .await;
 
     let created = match created_result {
-        Ok(Some(created)) => created,
+        Ok(Some(created)) => {
+            transaction.commit().await?;
+            created
+        }
         Ok(None) => {
-            let html = SignupTemplate {
-                username,
-                error: Some("This invite link is no longer available."),
-                signup_closed: true,
-                initial_setup: false,
-                invite_key: invite_key.as_deref(),
-                invite_unlocked: false,
-                invalid_invite: true,
-            }
-            .render()?;
-
-            return Ok((StatusCode::FORBIDDEN, Html(html)).into_response());
+            transaction.rollback().await?;
+            return Ok(view(
+                "pages.signup",
+                data! {
+                    username,
+                    error => signup_availability
+                        .invite_unlocked
+                        .then_some("This invite link is no longer available."),
+                    availability => SignupAvailability {
+                        signup_closed: true, initial_setup: false, invite_unlocked: false,
+                    },
+                    invite_key,
+                    invalid_invite => signup_availability.invite_unlocked,
+                },
+            )
+            .with_status(StatusCode::FORBIDDEN)
+            .into_response());
         }
-        Err(error)
-            if matches!(
-                &error,
-                SqlxError::Database(database_error) if database_error.is_unique_violation()
-            ) =>
-        {
-            let html = SignupTemplate {
-                username,
-                error: Some("That username is already taken."),
-                signup_closed: false,
-                initial_setup: signup_availability.initial_setup,
-                invite_key: invite_key.as_deref(),
-                invite_unlocked: signup_availability.invite_unlocked,
-                invalid_invite: false,
-            }
-            .render()?;
-
-            return Ok(Html(html).into_response());
+        Err(error) if db::is_unique_violation(&error) => {
+            transaction.rollback().await?;
+            return Ok(view(
+                "pages.signup",
+                data! {
+                    username,
+                    error => "That username is already taken.",
+                    availability => signup_availability,
+                    invite_key,
+                    invalid_invite => false,
+                },
+            )
+            .into_response());
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
-    let jar = auth::sign_in_jar(jar, created.user.id, state.session_cookie_secure());
+    let jar = auth::sign_in_jar(jar, created.id, state.session_cookie_secure());
 
-    Ok((jar, Redirect::to("/")).into_response())
+    Ok(Response::from_http(
+        axum::response::IntoResponse::into_response((jar, Redirect::to("/"))),
+    ))
 }
 
-pub async fn signin_form(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
-) -> Result<Response, AppError> {
-    if auth::current_user(state.db(), &jar).await?.is_some() {
+pub async fn signin_form(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
+    if auth::current_user(&jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
-    let html = SigninTemplate {
-        username: "",
-        error: None,
-    }
-    .render()?;
-
-    Ok(Html(html).into_response())
+    Ok(view("pages.signin", data! { username => "", error => () }).into_response())
 }
 
 pub async fn signin(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     Form(form): Form<AuthForm>,
-) -> Result<Response, AppError> {
+) -> laravel::Result<Response> {
     let username = form.username.trim();
     let password = form.password.trim();
     let Some(normalized_username) = auth::normalize_username(username) else {
-        let html = SigninTemplate {
-            username,
-            error: Some("Enter your username."),
-        }
-        .render()?;
-
-        return Ok(Html(html).into_response());
+        return Ok(view(
+            "pages.signin",
+            data! { username, error => "Enter your username." },
+        )
+        .into_response());
     };
 
     if password.is_empty() {
-        let html = SigninTemplate {
-            username,
-            error: Some("Enter your password."),
-        }
-        .render()?;
-
-        return Ok(Html(html).into_response());
+        return Ok(view(
+            "pages.signin",
+            data! { username, error => "Enter your password." },
+        )
+        .into_response());
     }
 
-    let Some(stored_user) =
-        users::find_user_by_normalized_username(state.db(), &normalized_username).await?
+    let Some(user) = User::query()
+        .filter(User::normalized_username.eq(normalized_username))
+        .first()
+        .await?
     else {
-        let html = SigninTemplate {
-            username,
-            error: Some("Invalid username or password."),
-        }
-        .render()?;
-
-        return Ok(Html(html).into_response());
+        return Ok(view(
+            "pages.signin",
+            data! { username, error => "Invalid username or password." },
+        )
+        .into_response());
     };
 
-    if !auth::verify_password(password, &stored_user.password_hash)? {
-        let html = SigninTemplate {
-            username,
-            error: Some("Invalid username or password."),
-        }
-        .render()?;
-
-        return Ok(Html(html).into_response());
+    if !auth::verify_password(password, &user.password_hash)? {
+        return Ok(view(
+            "pages.signin",
+            data! { username, error => "Invalid username or password." },
+        )
+        .into_response());
     }
 
-    let jar = auth::sign_in_jar(jar, stored_user.user.id, state.session_cookie_secure());
-    Ok((jar, Redirect::to("/")).into_response())
+    let jar = auth::sign_in_jar(jar, user.id, state.session_cookie_secure());
+    Ok(Response::from_http(
+        axum::response::IntoResponse::into_response((jar, Redirect::to("/"))),
+    ))
 }
 
-pub async fn signout(State(state): State<AppState>, jar: PrivateCookieJar) -> impl IntoResponse {
+pub async fn signout(state: Inject<AppState>, SessionJar(jar): SessionJar) -> Response {
     let jar = auth::sign_out_jar(jar, state.session_cookie_secure());
-    (jar, Redirect::to("/signin"))
+    Response::from_http(axum::response::IntoResponse::into_response((
+        jar,
+        Redirect::to("/signin"),
+    )))
 }
 
 async fn signup_availability(
     state: &AppState,
     invite_key: Option<&str>,
-) -> Result<SignupAvailability, AppError> {
-    let has_users = users::has_any_users(state.db()).await?;
+) -> laravel::Result<SignupAvailability> {
+    let has_users = User::query().exists().await?;
     let signup_limited = state.disable_signup_after_first_user() && has_users;
     let invite_unlocked = if signup_limited {
         match invite_key {
-            Some(invite_key) => signup_invites::is_open_invite_key(state.db(), invite_key).await?,
+            Some(invite_key) => {
+                signup_invites::open()
+                    .filter(col("invite_key").eq(invite_key))
+                    .exists()
+                    .await?
+            }
             None => false,
         }
     } else {
@@ -348,62 +314,6 @@ async fn signup_availability(
         initial_setup: !has_users,
         invite_unlocked,
     })
-}
-
-async fn create_initial_setup_user(
-    state: &AppState,
-    username: &str,
-    normalized_username: &str,
-    password_hash: &str,
-    kosync_userkey_hash: &str,
-) -> Result<users::StoredUser, SqlxError> {
-    let mut transaction = state.db().begin().await?;
-    let created = users::create_user(
-        &mut *transaction,
-        username,
-        normalized_username,
-        password_hash,
-        kosync_userkey_hash,
-    )
-    .await?;
-    user_permissions::grant_permissions(
-        &mut *transaction,
-        created.user.id,
-        &Permission::ALL,
-        Some(created.user.id),
-    )
-    .await?;
-    transaction.commit().await?;
-
-    Ok(created)
-}
-
-async fn create_invited_user(
-    state: &AppState,
-    invite_key: &str,
-    username: &str,
-    normalized_username: &str,
-    password_hash: &str,
-    kosync_userkey_hash: &str,
-) -> Result<Option<users::StoredUser>, SqlxError> {
-    let mut transaction = state.db().begin().await?;
-    let created = users::create_user(
-        &mut *transaction,
-        username,
-        normalized_username,
-        password_hash,
-        kosync_userkey_hash,
-    )
-    .await?;
-
-    if !signup_invites::claim_invite(&mut *transaction, invite_key, created.user.id).await? {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-
-    transaction.commit().await?;
-
-    Ok(Some(created))
 }
 
 fn normalize_invite_key(value: Option<&str>) -> Option<String> {

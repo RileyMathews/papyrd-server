@@ -1,6 +1,6 @@
-{% extends "layout.html" %} {% block title %}Upload{% endblock %} {% block
-header_nav %} {% include "partials/app_nav.html" %} {% endblock %} {% block
-content %}
+{% extends "layouts.app" %}
+{% block title %}Upload{% endblock %}
+{% block content %}
 <article class="narrow-page">
   <hgroup>
     <h1>Upload books</h1>
@@ -11,8 +11,8 @@ content %}
     metadata. Duplicate identifiers are skipped.
   </p>
 
-  {% if let Some(message) = error %}
-  <article class="pico-background-red-150 pico-color-red-650">{{ message }}</article>
+  {% if error %}
+  <article class="pico-background-red-150 pico-color-red-650">{{ error }}</article>
   {% endif %}
 
   <form method="post" action="/upload" enctype="multipart/form-data">
@@ -28,7 +28,7 @@ content %}
     <button type="submit">Upload EPUBs</button>
   </form>
 
-  {% if let Some(summary) = summary %}
+  {% if summary %}
   <section aria-live="polite">
     <p>
       <mark class="pico-background-jade-150 pico-color-jade-650"
@@ -47,8 +47,8 @@ content %}
       <header>
         <strong>{{ result.status_label }}</strong>: {{ result.filename }}
       </header>
-      {% if let Some(title) = result.title %}
-      <p>{{ title }}</p>
+      {% if result.title is not none %}
+      <p>{{ result.title }}</p>
       {% endif %}
       <p>{{ result.message }}</p>
     </article>

@@ -1,11 +1,10 @@
-use std::{env, net::SocketAddr, path::PathBuf};
+use std::{env, path::PathBuf};
 
 use axum_extra::extract::cookie::Key;
 use sha2::{Digest, Sha512};
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub bind_address: SocketAddr,
     pub database_url: String,
     pub storage_root: PathBuf,
     pub ingest_root: PathBuf,
@@ -23,15 +22,8 @@ const DEFAULT_INVITE_EXPIRATION_SECONDS: i64 = 24 * 60 * 60;
 
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
-        let bind_address = match env::var("PAPYRD_BIND_ADDRESS") {
-            Ok(value) => value.parse()?,
-            Err(_) => default_bind_address(),
-        };
-
         let database_url = env::var("DATABASE_URL").map_err(|_| ConfigError::MissingDatabaseUrl)?;
-        let storage_root = env::var("PAPYRD_STORAGE_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("storage"));
+        let storage_root = storage_root_from_env();
         let ingest_root = env::var("PAPYRD_INGEST_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| storage_root.join("ingest"));
@@ -50,7 +42,6 @@ impl Config {
         )?;
 
         Ok(Self {
-            bind_address,
             database_url,
             storage_root,
             ingest_root,
@@ -80,8 +71,10 @@ pub enum ConfigError {
     InvalidInviteExpirationSeconds,
 }
 
-fn default_bind_address() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], 3000))
+pub fn storage_root_from_env() -> PathBuf {
+    env::var("PAPYRD_STORAGE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("storage"))
 }
 
 fn derive_session_key(secret: &str) -> [u8; 64] {

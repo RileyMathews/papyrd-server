@@ -5,7 +5,6 @@ use std::{
 
 use axum::extract::FromRef;
 use axum_extra::extract::cookie::Key;
-use sqlx::{PgPool, postgres::PgPoolOptions};
 
 use crate::config::Config;
 
@@ -16,33 +15,18 @@ pub struct AppState {
 
 struct AppStateInner {
     config: Config,
-    db: PgPool,
     media_root: PathBuf,
 }
 
 impl AppState {
-    pub async fn new(config: Config) -> Result<Self, sqlx::Error> {
+    pub fn new(config: Config) -> std::io::Result<Self> {
         let media_root = config.storage_root.join("media");
 
         std::fs::create_dir_all(&media_root)?;
 
-        let db = PgPoolOptions::new()
-            .max_connections(5)
-            .connect(&config.database_url)
-            .await?;
-        sqlx::migrate!("./migrations").run(&db).await?;
-
         Ok(Self {
-            inner: Arc::new(AppStateInner {
-                config,
-                db,
-                media_root,
-            }),
+            inner: Arc::new(AppStateInner { config, media_root }),
         })
-    }
-
-    pub fn db(&self) -> &PgPool {
-        &self.inner.db
     }
 
     pub fn session_key(&self) -> Key {
@@ -67,12 +51,6 @@ impl AppState {
 
     pub fn media_root_path_buf(&self) -> PathBuf {
         self.inner.media_root.clone()
-    }
-}
-
-impl FromRef<AppState> for PgPool {
-    fn from_ref(input: &AppState) -> Self {
-        input.db().clone()
     }
 }
 
