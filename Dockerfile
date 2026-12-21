@@ -6,7 +6,6 @@ COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY templates ./templates
 COPY static ./static
-COPY migrations ./migrations
 COPY database/migrations ./database/migrations
 
 RUN cargo build --release --locked --bins
