@@ -1,10 +1,10 @@
-use askama::Template;
-use axum::{
-    body::Bytes,
-    extract::Multipart,
-    response::{Html, IntoResponse, Redirect, Response},
+use axum::{body::Bytes, extract::Multipart, response::Redirect};
+use laravel::{
+    container::Inject,
+    http::{IntoResponse, Response},
+    view::{data, view},
 };
-use laravel::container::Inject;
+use serde::Serialize;
 
 use crate::{
     auth::{self, SessionJar},
@@ -16,24 +16,14 @@ use crate::{
     state::AppState,
 };
 
-#[derive(Template)]
-#[template(path = "pages/upload.html")]
-struct UploadTemplate<'a> {
-    error: Option<&'a str>,
-    summary: Option<UploadSummary>,
-    results: Vec<UploadResult>,
-    nav: NavView,
-    active_nav: &'static str,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Serialize)]
 struct UploadSummary {
     uploaded_count: usize,
     duplicate_count: usize,
     failed_count: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize)]
 struct UploadResult {
     filename: String,
     title: Option<String>,
@@ -50,7 +40,17 @@ pub async fn upload_form(SessionJar(jar): SessionJar) -> Result<Response, AppErr
     permissions.require(Permission::PublicationUpload)?;
     let nav = NavView::from_permissions(&permissions);
 
-    render_upload(nav, None, None, Vec::new())
+    Ok(view(
+        "pages.upload",
+        data! {
+            error => (),
+            summary => (),
+            results => Vec::<UploadResult>::new(),
+            nav,
+            active_nav => "upload",
+        },
+    )
+    .into_response())
 }
 
 pub async fn upload(
@@ -99,16 +99,10 @@ pub async fn upload(
         );
     }
 
-    if results.is_empty() {
-        return render_upload(
-            nav,
-            Some("Choose one or more EPUB files to upload."),
-            None,
-            results,
-        );
-    }
-
-    let summary = UploadSummary {
+    let error = results
+        .is_empty()
+        .then_some("Choose one or more EPUB files to upload.");
+    let summary = (!results.is_empty()).then(|| UploadSummary {
         uploaded_count: results
             .iter()
             .filter(|result| result.status_class == "success")
@@ -121,9 +115,13 @@ pub async fn upload(
             .iter()
             .filter(|result| result.status_class == "error")
             .count(),
-    };
+    });
 
-    render_upload(nav, None, Some(summary), results)
+    Ok(view(
+        "pages.upload",
+        data! { error, summary, results, nav, active_nav => "upload" },
+    )
+    .into_response())
 }
 
 async fn upload_result_for_file(
@@ -166,21 +164,4 @@ async fn upload_result_for_file(
         }),
         Err(IngestError::App(error)) => Err(error),
     }
-}
-
-fn render_upload(
-    nav: NavView,
-    error: Option<&str>,
-    summary: Option<UploadSummary>,
-    results: Vec<UploadResult>,
-) -> Result<Response, AppError> {
-    let html = UploadTemplate {
-        error,
-        summary,
-        results,
-        nav,
-        active_nav: "upload",
-    }
-    .render()?;
-    Ok(Html(html).into_response())
 }

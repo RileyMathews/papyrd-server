@@ -1,0 +1,26 @@
+{% extends "layouts.app" %}
+{% block title %}{{ author_name }}{% endblock %}
+{% block content %}
+<!-- ── Toolbar ── -->
+<nav class="detail-toolbar">
+  <a href="/authors" class="detail-back">← Back to all authors</a>
+</nav>
+
+<section>
+  <hgroup>
+    <h1>{{ author_name }}</h1>
+    <p>{{ books|length }} {% if books|length == 1 %}book{% else %}books{% endif %} in the shared catalog.</p>
+  </hgroup>
+</section>
+
+<hr />
+
+{% if books %}
+{% include "partials.book_grid" %}
+{% else %}
+<section>
+  <h2>Nothing here yet</h2>
+  <p>No books are available for this author.</p>
+</section>
+{% endif %}
+{% endblock %}

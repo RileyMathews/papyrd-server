@@ -1,23 +1,26 @@
-use askama::{Template, filters::urlencode};
 use axum::{
-    body::Body,
     extract::{Path, Query},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    http::{HeaderMap, StatusCode, header},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Deserialize;
+use laravel::{
+    http::{IntoResponse, Response},
+    view::{View, data, view},
+};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     auth,
     domain::publication::{
-        ContributorRole, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, OpdsPublicationSummary,
+        ContributorRole, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, OpdsPublicationSummary, PaginatedResult,
         PublicationDetail,
     },
     error::AppError,
     repositories::publications::{self, PublicationOrder},
 };
+
+use super::author_key_segment;
 
 const ACQUISITION_REL: &str = "http://opds-spec.org/acquisition";
 const IMAGE_REL: &str = "http://opds-spec.org/image";
@@ -35,49 +38,9 @@ pub struct PaginationParams {
     per_page: Option<i64>,
 }
 
-#[derive(Template)]
-#[template(path = "opds_v1/navigation.xml")]
-struct NavigationFeedTemplate<'a> {
-    id: String,
-    title: &'a str,
-    self_href: &'a str,
-    updated: String,
-    entries: &'a [NavigationEntry],
-    navigation_feed_media_type: &'static str,
-}
-
-#[derive(Template)]
-#[template(path = "opds_v1/acquisition.xml")]
-struct AcquisitionFeedTemplate<'a> {
-    id: String,
-    title: &'a str,
-    self_href: String,
-    previous_href: Option<String>,
-    next_href: Option<String>,
-    updated: String,
-    publications: Vec<PublicationEntry>,
-    navigation_feed_media_type: &'static str,
-    acquisition_feed_media_type: &'static str,
-    entry_media_type: &'static str,
-    acquisition_rel: &'static str,
-    image_rel: &'static str,
-    thumbnail_rel: &'static str,
-}
-
-#[derive(Template)]
-#[template(path = "opds_v1/entry.xml")]
-struct EntryTemplate {
-    publication: PublicationEntry,
-    entry_media_type: &'static str,
-    acquisition_rel: &'static str,
-    image_rel: &'static str,
-    thumbnail_rel: &'static str,
-}
-
 pub async fn root(headers: HeaderMap) -> Result<Response, AppError> {
     require_basic_auth(&headers).await?;
 
-    let updated_at = Utc::now();
     let entries = vec![
         NavigationEntry::new(
             "All books",
@@ -102,17 +65,19 @@ pub async fn root(headers: HeaderMap) -> Result<Response, AppError> {
         ),
     ];
 
-    let body = NavigationFeedTemplate {
-        id: stable_id("/opdsv1"),
-        title: "Papyrd catalog",
-        self_href: "/opdsv1",
-        updated: format_datetime(updated_at),
-        entries: &entries,
-        navigation_feed_media_type: NAVIGATION_FEED_MEDIA_TYPE,
-    }
-    .render()?;
-
-    xml_response(body, NAVIGATION_FEED_MEDIA_TYPE)
+    Ok(view(
+        "opds_v1.navigation",
+        data! {
+            id => stable_id("/opdsv1"),
+            title => "Papyrd catalog",
+            self_href => "/opdsv1",
+            updated => format_datetime(Utc::now()),
+            entries,
+            navigation_feed_media_type => NAVIGATION_FEED_MEDIA_TYPE,
+        },
+    )
+    .with_header(header::CONTENT_TYPE, NAVIGATION_FEED_MEDIA_TYPE)
+    .into_response())
 }
 
 pub async fn publications_feed(
@@ -125,41 +90,10 @@ pub async fn publications_feed(
     let result =
         publications::list_opds_publications(page, per_page, PublicationOrder::Title).await?;
 
-    let total_pages = if result.total_items == 0 {
-        1
-    } else {
-        ((result.total_items - 1) / per_page) + 1
-    };
-    let updated_at = result
-        .items
-        .iter()
-        .map(|publication| publication.updated_at)
-        .max()
-        .unwrap_or_else(Utc::now);
-    let self_href = page_href("/opdsv1/publications", page, per_page);
-    let body = AcquisitionFeedTemplate {
-        id: stable_id(&self_href),
-        title: "All books",
-        self_href,
-        previous_href: (page > 1).then(|| page_href("/opdsv1/publications", page - 1, per_page)),
-        next_href: (page < total_pages)
-            .then(|| page_href("/opdsv1/publications", page + 1, per_page)),
-        updated: format_datetime(updated_at),
-        publications: result
-            .items
-            .iter()
-            .map(PublicationEntry::from_summary)
-            .collect(),
-        navigation_feed_media_type: NAVIGATION_FEED_MEDIA_TYPE,
-        acquisition_feed_media_type: ACQUISITION_FEED_MEDIA_TYPE,
-        entry_media_type: ENTRY_MEDIA_TYPE,
-        acquisition_rel: ACQUISITION_REL,
-        image_rel: IMAGE_REL,
-        thumbnail_rel: THUMBNAIL_REL,
-    }
-    .render()?;
-
-    xml_response(body, ACQUISITION_FEED_MEDIA_TYPE)
+    Ok(
+        acquisition_feed("All books", "/opdsv1/publications", page, per_page, result)
+            .into_response(),
+    )
 }
 
 pub async fn recent_publications_feed(
@@ -172,42 +106,14 @@ pub async fn recent_publications_feed(
     let result =
         publications::list_opds_publications(page, per_page, PublicationOrder::Recent).await?;
 
-    let total_pages = if result.total_items == 0 {
-        1
-    } else {
-        ((result.total_items - 1) / per_page) + 1
-    };
-    let updated_at = result
-        .items
-        .iter()
-        .map(|publication| publication.updated_at)
-        .max()
-        .unwrap_or_else(Utc::now);
-    let self_href = page_href("/opdsv1/publications/recent", page, per_page);
-    let body = AcquisitionFeedTemplate {
-        id: stable_id(&self_href),
-        title: "Recent books",
-        self_href,
-        previous_href: (page > 1)
-            .then(|| page_href("/opdsv1/publications/recent", page - 1, per_page)),
-        next_href: (page < total_pages)
-            .then(|| page_href("/opdsv1/publications/recent", page + 1, per_page)),
-        updated: format_datetime(updated_at),
-        publications: result
-            .items
-            .iter()
-            .map(PublicationEntry::from_summary)
-            .collect(),
-        navigation_feed_media_type: NAVIGATION_FEED_MEDIA_TYPE,
-        acquisition_feed_media_type: ACQUISITION_FEED_MEDIA_TYPE,
-        entry_media_type: ENTRY_MEDIA_TYPE,
-        acquisition_rel: ACQUISITION_REL,
-        image_rel: IMAGE_REL,
-        thumbnail_rel: THUMBNAIL_REL,
-    }
-    .render()?;
-
-    xml_response(body, ACQUISITION_FEED_MEDIA_TYPE)
+    Ok(acquisition_feed(
+        "Recent books",
+        "/opdsv1/publications/recent",
+        page,
+        per_page,
+        result,
+    )
+    .into_response())
 }
 
 pub async fn authors_feed(headers: HeaderMap) -> Result<Response, AppError> {
@@ -218,7 +124,7 @@ pub async fn authors_feed(headers: HeaderMap) -> Result<Response, AppError> {
     let entries = authors
         .iter()
         .map(|author| {
-            let href = format!("/opdsv1/authors/{}", urlencode(&author.key).unwrap());
+            let href = format!("/opdsv1/authors/{}", author_key_segment(&author.key));
             let book_label = if author.publication_count == 1 {
                 "book"
             } else {
@@ -234,17 +140,19 @@ pub async fn authors_feed(headers: HeaderMap) -> Result<Response, AppError> {
             )
         })
         .collect::<Vec<_>>();
-    let body = NavigationFeedTemplate {
-        id: stable_id("/opdsv1/authors"),
-        title: "Authors",
-        self_href: "/opdsv1/authors",
-        updated: format_datetime(updated_at),
-        entries: &entries,
-        navigation_feed_media_type: NAVIGATION_FEED_MEDIA_TYPE,
-    }
-    .render()?;
-
-    xml_response(body, NAVIGATION_FEED_MEDIA_TYPE)
+    Ok(view(
+        "opds_v1.navigation",
+        data! {
+            id => stable_id("/opdsv1/authors"),
+            title => "Authors",
+            self_href => "/opdsv1/authors",
+            updated => format_datetime(updated_at),
+            entries,
+            navigation_feed_media_type => NAVIGATION_FEED_MEDIA_TYPE,
+        },
+    )
+    .with_header(header::CONTENT_TYPE, NAVIGATION_FEED_MEDIA_TYPE)
+    .into_response())
 }
 
 pub async fn author_publications_feed(
@@ -262,42 +170,15 @@ pub async fn author_publications_feed(
     let (page, per_page) = pagination(params);
     let result =
         publications::list_opds_publications_by_author(&author_key, page, per_page).await?;
-    let base_path = format!("/opdsv1/authors/{}", urlencode(&author_key).unwrap());
-    let total_pages = if result.total_items == 0 {
-        1
-    } else {
-        ((result.total_items - 1) / per_page) + 1
-    };
-    let updated_at = result
-        .items
-        .iter()
-        .map(|publication| publication.updated_at)
-        .max()
-        .unwrap_or_else(Utc::now);
-    let self_href = page_href(&base_path, page, per_page);
-    let title = format!("Books by {author_name}");
-    let body = AcquisitionFeedTemplate {
-        id: stable_id(&self_href),
-        title: &title,
-        self_href,
-        previous_href: (page > 1).then(|| page_href(&base_path, page - 1, per_page)),
-        next_href: (page < total_pages).then(|| page_href(&base_path, page + 1, per_page)),
-        updated: format_datetime(updated_at),
-        publications: result
-            .items
-            .iter()
-            .map(PublicationEntry::from_summary)
-            .collect(),
-        navigation_feed_media_type: NAVIGATION_FEED_MEDIA_TYPE,
-        acquisition_feed_media_type: ACQUISITION_FEED_MEDIA_TYPE,
-        entry_media_type: ENTRY_MEDIA_TYPE,
-        acquisition_rel: ACQUISITION_REL,
-        image_rel: IMAGE_REL,
-        thumbnail_rel: THUMBNAIL_REL,
-    }
-    .render()?;
-
-    xml_response(body, ACQUISITION_FEED_MEDIA_TYPE)
+    let base_path = format!("/opdsv1/authors/{}", author_key_segment(&author_key));
+    Ok(acquisition_feed(
+        &format!("Books by {author_name}"),
+        &base_path,
+        page,
+        per_page,
+        result,
+    )
+    .into_response())
 }
 
 pub async fn publication_document(
@@ -309,16 +190,63 @@ pub async fn publication_document(
     let Some(publication) = publications::find_publication_by_id(publication_id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    let body = EntryTemplate {
-        publication: PublicationEntry::from_detail(&publication),
-        entry_media_type: ENTRY_MEDIA_TYPE,
-        acquisition_rel: ACQUISITION_REL,
-        image_rel: IMAGE_REL,
-        thumbnail_rel: THUMBNAIL_REL,
-    }
-    .render()?;
+    Ok(view(
+        "opds_v1.entry",
+        data! {
+            publication => PublicationEntry::from_detail(&publication),
+            entry_media_type => ENTRY_MEDIA_TYPE,
+            acquisition_rel => ACQUISITION_REL,
+            image_rel => IMAGE_REL,
+            thumbnail_rel => THUMBNAIL_REL,
+        },
+    )
+    .with_header(header::CONTENT_TYPE, ENTRY_MEDIA_TYPE)
+    .into_response())
+}
 
-    xml_response(body, ENTRY_MEDIA_TYPE)
+fn acquisition_feed(
+    title: &str,
+    base_path: &str,
+    page: i64,
+    per_page: i64,
+    result: PaginatedResult<OpdsPublicationSummary>,
+) -> View {
+    let total_pages = if result.total_items == 0 {
+        1
+    } else {
+        ((result.total_items - 1) / per_page) + 1
+    };
+    let updated_at = result
+        .items
+        .iter()
+        .map(|publication| publication.updated_at)
+        .max()
+        .unwrap_or_else(Utc::now);
+    let self_href = page_href(base_path, page, per_page);
+    let publications: Vec<_> = result
+        .items
+        .iter()
+        .map(PublicationEntry::from_summary)
+        .collect();
+    view(
+        "opds_v1.acquisition",
+        data! {
+            id => stable_id(&self_href),
+            title,
+            self_href,
+            previous_href => (page > 1).then(|| page_href(base_path, page - 1, per_page)),
+            next_href => (page < total_pages).then(|| page_href(base_path, page + 1, per_page)),
+            updated => format_datetime(updated_at),
+            publications,
+            navigation_feed_media_type => NAVIGATION_FEED_MEDIA_TYPE,
+            acquisition_feed_media_type => ACQUISITION_FEED_MEDIA_TYPE,
+            entry_media_type => ENTRY_MEDIA_TYPE,
+            acquisition_rel => ACQUISITION_REL,
+            image_rel => IMAGE_REL,
+            thumbnail_rel => THUMBNAIL_REL,
+        },
+    )
+    .with_header(header::CONTENT_TYPE, ACQUISITION_FEED_MEDIA_TYPE)
 }
 
 fn pagination(params: PaginationParams) -> (i64, i64) {
@@ -329,17 +257,6 @@ fn pagination(params: PaginationParams) -> (i64, i64) {
         .clamp(1, MAX_PAGE_SIZE);
 
     (page, per_page)
-}
-
-fn xml_response(body: String, content_type: &str) -> Result<Response, AppError> {
-    let content_type = HeaderValue::from_str(content_type)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let mut response = Response::new(Body::from(body));
-    *response.status_mut() = StatusCode::OK;
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, content_type);
-    Ok(response)
 }
 
 async fn require_basic_auth(headers: &HeaderMap) -> Result<(), AppError> {
@@ -388,6 +305,7 @@ fn author_names(authors: &[String]) -> Vec<String> {
     }
 }
 
+#[derive(Serialize)]
 struct NavigationEntry {
     title: String,
     href: String,
@@ -410,6 +328,7 @@ impl NavigationEntry {
     }
 }
 
+#[derive(Serialize)]
 struct PublicationEntry {
     title: String,
     atom_id: String,
@@ -489,11 +408,12 @@ impl PublicationEntry {
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
+    use laravel::{Application, view::MiniJinja};
 
     use super::*;
 
-    #[test]
-    fn publications_feed_is_atom_acquisition_feed() {
+    #[tokio::test]
+    async fn publications_feed_is_atom_acquisition_feed() {
         let publication_id = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
         let publication = OpdsPublicationSummary {
             id: publication_id,
@@ -503,38 +423,50 @@ mod tests {
             updated_at: Utc.with_ymd_and_hms(2026, 5, 27, 12, 0, 0).unwrap(),
             cover_image_path: Some("covers/book.jpg".to_owned()),
         };
-        let self_href = page_href("/opdsv1/publications", 1, 20);
-        let xml = AcquisitionFeedTemplate {
-            id: stable_id(&self_href),
-            title: "All books",
-            self_href,
-            previous_href: None,
-            next_href: Some(page_href("/opdsv1/publications", 2, 20)),
-            updated: format_datetime(publication.updated_at),
-            publications: vec![PublicationEntry::from_summary(&publication)],
-            navigation_feed_media_type: NAVIGATION_FEED_MEDIA_TYPE,
-            acquisition_feed_media_type: ACQUISITION_FEED_MEDIA_TYPE,
-            entry_media_type: ENTRY_MEDIA_TYPE,
-            acquisition_rel: ACQUISITION_REL,
-            image_rel: IMAGE_REL,
-            thumbnail_rel: THUMBNAIL_REL,
-        }
-        .render()
-        .unwrap();
+        let app = Application::configure()
+            .with_views(|views, _| {
+                views.engine("xml", MiniJinja::new());
+            })
+            .try_create()
+            .unwrap();
+        let response = app
+            .scope(async || {
+                acquisition_feed(
+                    "All books",
+                    "/opdsv1/publications",
+                    1,
+                    20,
+                    PaginatedResult {
+                        items: vec![publication],
+                        total_items: 21,
+                    },
+                )
+                .into_response()
+            })
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            ACQUISITION_FEED_MEDIA_TYPE
+        );
+        let bytes = axum::body::to_bytes(response.into_http().into_body(), 65536)
+            .await
+            .unwrap();
+        let xml = std::str::from_utf8(&bytes).unwrap();
 
         assert!(xml.contains("xmlns=\"http://www.w3.org/2005/Atom\""));
         assert!(
             xml.contains("type=\"application/atom+xml;profile=opds-catalog;kind=acquisition\"")
         );
-        assert!(xml.contains("href=\"/opdsv1/publications?page=2&#38;per_page=20\""));
-        assert!(xml.contains("<title>A &#38; B</title>"));
-        assert!(xml.contains("<name>Jane &#60;Doe&#62;</name>"));
+        assert!(xml.contains("href=\"/opdsv1/publications?page=2&amp;per_page=20\""));
+        assert!(xml.contains("<title>A &amp; B</title>"));
+        assert!(xml.contains("<name>Jane &lt;Doe&gt;</name>"));
         assert!(xml.contains("rel=\"http://opds-spec.org/acquisition\""));
         assert!(xml.contains("href=\"/books/11111111-1111-1111-1111-111111111111/download\""));
     }
 
-    #[test]
-    fn navigation_attributes_are_escaped() {
+    #[tokio::test]
+    async fn navigation_attributes_are_escaped() {
         let entries = vec![NavigationEntry::new(
             "A \"Quoted\" Link",
             "/opdsv1/authors/a&b",
@@ -543,19 +475,27 @@ mod tests {
             "Books by A & B.",
         )];
 
-        let xml = NavigationFeedTemplate {
-            id: stable_id("/opdsv1/authors"),
-            title: "Authors",
-            self_href: "/opdsv1/authors",
-            updated: format_datetime(Utc.with_ymd_and_hms(2026, 5, 27, 12, 0, 0).unwrap()),
-            entries: &entries,
-            navigation_feed_media_type: NAVIGATION_FEED_MEDIA_TYPE,
-        }
-        .render()
-        .unwrap();
+        let app = Application::configure()
+            .with_views(|views, _| {
+                views.engine("xml", MiniJinja::new());
+            })
+            .try_create()
+            .unwrap();
+        let xml = app
+            .scope(async || {
+                view("opds_v1.navigation", data! {
+                id => stable_id("/opdsv1/authors"),
+                title => "Authors",
+                self_href => "/opdsv1/authors",
+                updated => format_datetime(Utc.with_ymd_and_hms(2026, 5, 27, 12, 0, 0).unwrap()),
+                entries,
+                navigation_feed_media_type => NAVIGATION_FEED_MEDIA_TYPE,
+            }).render().unwrap().into_string()
+            })
+            .await;
 
-        assert!(xml.contains("href=\"/opdsv1/authors/a&#38;b\""));
-        assert!(xml.contains("title=\"A &#34;Quoted&#34; Link\""));
-        assert!(xml.contains("<content type=\"text\">Books by A &#38; B.</content>"));
+        assert!(xml.contains("href=\"/opdsv1/authors/a&amp;b\""));
+        assert!(xml.contains("title=\"A &quot;Quoted&quot; Link\""));
+        assert!(xml.contains("<content type=\"text\">Books by A &amp; B.</content>"));
     }
 }

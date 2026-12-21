@@ -4,7 +4,6 @@ WORKDIR /app
 
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
-COPY templates ./templates
 COPY static ./static
 COPY database/migrations ./database/migrations
 
@@ -21,6 +20,7 @@ ENV PAPYRD_STORAGE_ROOT=/app/storage
 COPY --from=builder --chown=nonroot:nonroot /app/target/release/papyrd /app/papyrd
 COPY --from=builder --chown=nonroot:nonroot /app/target/release/ingest /app/ingest
 COPY --from=builder --chown=nonroot:nonroot /app/static /app/static
+COPY --chown=nonroot:nonroot resources/views /app/resources/views
 COPY --from=builder --chown=nonroot:nonroot /tmp/runtime/storage /app/storage
 
 EXPOSE 3000

@@ -1,6 +1,6 @@
-{% extends "layout.html" %} {% block title %}Permissions for {{ user.username }}
-| Papyrd{% endblock %} {% block header_nav %} {% include "partials/app_nav.html"
-%} {% endblock %} {% block content %}
+{% extends "layouts.app" %}
+{% block title %}Permissions for {{ username }} | Papyrd{% endblock %}
+{% block content %}
 <!-- ── Toolbar ── -->
 <nav class="detail-toolbar">
   <a href="/admin/users" class="detail-back">← Back to users</a>
@@ -8,7 +8,7 @@
 
 <article class="narrow-page">
   <hgroup>
-    <h1>{{ user.username }}</h1>
+    <h1>{{ username }}</h1>
     <p>User permissions</p>
   </hgroup>
 
@@ -18,7 +18,7 @@
   <article class="pico-background-jade-150 pico-color-jade-650">Permissions saved.</article>
   {% endif %}
 
-  <form method="post" action="/admin/users/{{ user.id }}/permissions">
+  <form method="post" action="/admin/users/{{ user_id }}/permissions">
     <fieldset>
       <legend>Permissions</legend>
       {% for permission in permission_options %}
@@ -29,13 +29,7 @@
             role="switch"
             name="permissions"
             value="{{ permission.value }}"
-            {%
-            if
-            permission.checked
-            %}
-            checked{%
-            endif
-            %}
+            {% if permission.checked %}checked{% endif %}
           />
           {{ permission.label }}
         </label>

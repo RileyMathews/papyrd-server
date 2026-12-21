@@ -1,4 +1,3 @@
-use askama::Error as TemplateError;
 use axum::http::header;
 use axum::{
     http::StatusCode,
@@ -9,8 +8,6 @@ use tracing::error;
 
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("template rendering failed")]
-    Template(#[from] TemplateError),
     #[error("database operation failed")]
     LaravelDatabase(laravel::Error),
     #[error("filesystem operation failed")]
@@ -41,7 +38,6 @@ impl laravel::http::IntoResponse for AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = match self {
-            Self::Template(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::LaravelDatabase(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::PasswordHash => StatusCode::INTERNAL_SERVER_ERROR,
@@ -60,9 +56,6 @@ impl IntoResponse for AppError {
         }
 
         match &self {
-            Self::Template(error_value) => {
-                error!(error = ?error_value, "template rendering failed")
-            }
             Self::LaravelDatabase(error_value) => {
                 error!(error = ?error_value, "database operation failed")
             }

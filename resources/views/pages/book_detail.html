@@ -1,5 +1,5 @@
-{% extends "layout.html" %} {% block title %}{{ publication.title }}{% endblock
-%} {% block header_nav %} {% include "partials/app_nav.html" %} {% endblock %}
+{% extends "layouts.app" %}
+{% block title %}{{ title }}{% endblock %}
 {% block content %}
 
 <!-- ── Toolbar ── -->
@@ -7,14 +7,14 @@
   <a href="/books" class="detail-back">← Back to books</a>
 
   <div class="detail-actions">
-    {% if let Some(epub_path) = publication.epub_path %}
-    <a href="/books/{{ publication.id }}/download" role="button"
+    {% if has_epub %}
+    <a href="/books/{{ id }}/download" role="button"
       >Download EPUB</a
     >
     {% endif %} {% if nav.can_delete_publications %}
     <form
       method="post"
-      action="/books/{{ publication.id }}/delete"
+      action="/books/{{ id }}/delete"
       class="detail-delete-form"
       id="delete-form"
     >
@@ -29,36 +29,35 @@
 <!-- ── Book details ── -->
 <div class="book-detail-grid">
   <div class="book-detail-cover">
-    {% match publication.cover_image_path %} {% when Some with
-    (cover_image_path) %}
+    {% if has_cover %}
     <img
-      src="/books/{{ publication.id }}/cover"
-      alt="Cover for {{ publication.title }}"
+      src="/books/{{ id }}/cover"
+      alt="Cover for {{ title }}"
     />
-    {% when None %}
+    {% else %}
     <div class="cover-fallback-detail" aria-hidden="true">
-      <span>{{ publication.title_initial }}</span>
+      <span>{{ title_initial }}</span>
     </div>
-    {% endmatch %}
+    {% endif %}
   </div>
 
   <div class="book-detail-meta">
-    <h1>{{ publication.title }}</h1>
+    <h1>{{ title }}</h1>
 
     <dl>
       <dt>Contributors</dt>
       <dd>
-        {% if publication.contributors.len() == 0 %} No contributors listed {%
-        else %} {% for contributor in publication.contributors %}
-        <a href="/authors/{{ contributor.key() }}">{{ contributor.name }}</a>{{
-        contributor.role_suffix() }}{% if !loop.last %}, {% endif %} {% endfor
-        %} {% endif %}
+        {% for contributor in contributors %}
+        <a href="{{ contributor.href }}">{{ contributor.name }}</a>{{ contributor.role_suffix }}{% if not loop.last %}, {% endif %}
+        {% else %}
+        No contributors listed
+        {% endfor %}
       </dd>
 
       <dt>Identifier</dt>
-      <dd><code>{{ publication.source_identifier }}</code></dd>
+      <dd><code>{{ source_identifier }}</code></dd>
 
-      {% if let Some(original_filename) = publication.original_filename %}
+      {% if original_filename is not none %}
       <dt>Uploaded file</dt>
       <dd><code>{{ original_filename }}</code></dd>
       {% endif %}
@@ -68,13 +67,13 @@
     <article class="sync-progress-card">
       <hgroup>
         <h2>Reading progress</h2>
-        {% if sync_status.synced %}
+        {% if sync_status %}
         <p>{{ sync_status.percentage }} complete</p>
         {% else %}
         <p>No progress synced</p>
         {% endif %}
       </hgroup>
-      {% if sync_status.synced %}
+      {% if sync_status %}
       <progress
         max="100"
         value="{{ sync_status.percentage_value }}"
@@ -91,7 +90,7 @@
   <article>
     <header>
       <button aria-label="Close" rel="prev" id="confirm-cancel"></button>
-      <p><strong>Delete {{ publication.title }}</strong></p>
+      <p><strong>Delete {{ title }}</strong></p>
     </header>
     <p>
       Are you sure you want to delete this book? This action cannot be undone.

@@ -1,0 +1,30 @@
+{% extends "layouts.app" %}
+{% block title %}Books{% endblock %}
+{% block content %}
+<section>
+  <div class="page-header">
+    <hgroup>
+      <h1>Books</h1>
+      <p>Browse the shared library or add a new EPUB to the catalog.</p>
+    </hgroup>
+    {% if nav.can_upload_publications %}
+    <a href="/upload" role="button">Upload a book</a>
+    {% endif %}
+  </div>
+</section>
+
+<hr />
+
+{% if books %}
+{% include "partials.book_grid" %}
+{% else %}
+<section>
+  <h2>Nothing here yet</h2>
+  {% if nav.can_upload_publications %}
+  <p>Upload the first EPUB to create the shared library.</p>
+  {% else %}
+  <p>Books will appear here after someone with upload permission adds them.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

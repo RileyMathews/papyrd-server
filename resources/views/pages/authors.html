@@ -1,6 +1,6 @@
-{% extends "layout.html" %} {% block title %}Authors{% endblock %} {% block
-header_nav %} {% include "partials/app_nav.html" %} {% endblock %} {% block
-content %}
+{% extends "layouts.app" %}
+{% block title %}Authors{% endblock %}
+{% block content %}
 <section>
   <div class="page-header">
     <hgroup>
@@ -18,7 +18,7 @@ content %}
 
 <hr />
 
-{% if authors.len() == 0 %}
+{% if not authors %}
 <section>
   <h2>Nothing here yet</h2>
   <p>Upload the first EPUB with author metadata to start browsing by author.</p>
@@ -27,7 +27,7 @@ content %}
 <div class="author-list">
   {% for author in authors %}
   <article class="author-card">
-    <a href="/authors/{{ author.key|urlencode }}" class="author-card-link">
+    <a href="{{ author.href }}" class="author-card-link">
       <hgroup>
         <h2>{{ author.name }}</h2>
         <p>
@@ -35,7 +35,7 @@ content %}
           %}book{% else %}books{% endif %}
         </p>
       </hgroup>
-      {% if !author.cover_publication_ids.is_empty() %}
+      {% if author.cover_publication_ids %}
       <div class="author-cover-stack" aria-hidden="true">
         {% for pub_id in author.cover_publication_ids %}
         <div class="author-cover-item">
@@ -53,4 +53,5 @@ content %}
   </article>
   {% endfor %}
 </div>
-{% endif %} {% endblock %}
+{% endif %}
+{% endblock %}

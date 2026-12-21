@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/">
+  <id>{{ id }}</id>
+  <link rel="self" href="{{ self_href }}" type="{{ acquisition_feed_media_type }}"/>
+  <link rel="start" href="/opdsv1" type="{{ navigation_feed_media_type }}"/>
+  <link rel="up" href="/opdsv1" type="{{ navigation_feed_media_type }}"/>
+{% if previous_href %}
+  <link rel="previous" href="{{ previous_href }}" type="{{ acquisition_feed_media_type }}"/>
+{% endif %}
+{% if next_href %}
+  <link rel="next" href="{{ next_href }}" type="{{ acquisition_feed_media_type }}"/>
+{% endif %}
+  <title>{{ title }}</title>
+  <updated>{{ updated }}</updated>
+  <author>
+    <name>Papyrd</name>
+  </author>
+{% for publication in publications %}
+  <entry>
+    {% include "opds_v1.publication" %}
+  </entry>
+{% endfor %}
+</feed>

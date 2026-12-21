@@ -34,6 +34,9 @@ async fn serve() -> laravel::Result<()> {
             routing.routes(web::laravel_routes);
         })
         .with_middleware(|middleware, _| web::middleware(middleware))
+        .with_views(|views, _| {
+            views.engine("xml", laravel::view::MiniJinja::new());
+        })
         .try_create()?;
     laravel.boot().await?;
     migration::apply(&laravel).await?;

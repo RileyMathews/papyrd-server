@@ -1,5 +1,6 @@
-{% extends "layout.html" %} {% block title %}Sign In | Papyrd{% endblock %} {%
-block content %}
+{% extends "layouts.app" %}
+{% block title %}Sign In | Papyrd{% endblock %}
+{% block content %}
 <article class="narrow-page">
   <hgroup>
     <h1>Sign in to Papyrd</h1>
@@ -7,8 +8,8 @@ block content %}
   </hgroup>
   <p>Use the username you signed up with to access the shared catalog.</p>
 
-  {% if let Some(message) = error %}
-  <article class="pico-background-red-150 pico-color-red-650">{{ message }}</article>
+  {% if error %}
+  <article class="pico-background-red-150 pico-color-red-650">{{ error }}</article>
   {% endif %}
 
   <form method="post" action="/signin">

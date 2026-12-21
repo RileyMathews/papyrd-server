@@ -1,0 +1,25 @@
+<div class="book-grid">
+  {% for book in books %}
+  <div class="book-card">
+    <a href="/books/{{ book.id }}" class="book-cover">
+      {% if book.has_cover %}
+      <img src="/books/{{ book.id }}/cover" alt="Cover for {{ book.title }}" />
+      {% else %}
+      <div class="cover-fallback" aria-hidden="true">
+        <span>{{ book.title_initial }}</span>
+      </div>
+      {% endif %}
+    </a>
+    <hgroup>
+      <a href="/books/{{ book.id }}"><h3>{{ book.title }}</h3></a>
+      <p>
+        <small>
+          {% for contributor in book.contributors %}
+          <a href="{{ contributor.href }}">{{ contributor.name }}</a>{% if not loop.last %}, {% endif %}
+          {% endfor %}
+        </small>
+      </p>
+    </hgroup>
+  </div>
+  {% endfor %}
+</div>

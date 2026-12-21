@@ -1,4 +1,3 @@
-use askama::filters::urlencode;
 use axum::{
     extract::{Path, Query},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -17,6 +16,8 @@ use crate::{
     error::AppError,
     repositories::publications::{self, PublicationOrder},
 };
+
+use super::author_key_segment;
 
 const OPDS_FEED_MEDIA_TYPE: &str = "application/opds+json";
 const OPDS_PUBLICATION_MEDIA_TYPE: &str = "application/opds-publication+json";
@@ -88,7 +89,7 @@ pub async fn authors_feed(headers: HeaderMap) -> Result<Response, AppError> {
         .into_iter()
         .map(|author| {
             NavLink::new(
-                &format!("/opds/authors/{}", urlencode(&author.key).unwrap()),
+                &format!("/opds/authors/{}", author_key_segment(&author.key)),
                 &author.name,
             )
         })
@@ -126,7 +127,7 @@ pub async fn author_publications_feed(
 
     render_publications_feed(
         &format!("Books by {author_name}"),
-        &format!("/opds/authors/{}", urlencode(&author_key).unwrap()),
+        &format!("/opds/authors/{}", author_key_segment(&author_key)),
         page,
         per_page,
         result,

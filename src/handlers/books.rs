@@ -1,12 +1,12 @@
-use askama::Template;
-use axum::{
-    extract::Path,
-    response::{Html, IntoResponse, Redirect, Response},
-};
+use axum::{extract::Path, response::Redirect};
 use laravel::{
     container::Inject,
     db::{self, col},
+    http::{IntoResponse, Response},
+    view::{data, view},
 };
+use serde::Serialize;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
@@ -22,27 +22,12 @@ use crate::{
     state::AppState,
 };
 
-#[derive(Template)]
-#[template(path = "pages/books.html")]
-struct BooksTemplate<'a> {
-    publications: &'a [PublicationSummary],
-    nav: NavView,
-    active_nav: &'static str,
-}
+use super::author_key_segment;
 
-#[derive(Template)]
-#[template(path = "pages/book_detail.html")]
-struct BookDetailTemplate<'a> {
-    publication: &'a PublicationDetail,
-    sync_status: SyncStatusView,
-    nav: NavView,
-    active_nav: &'static str,
-}
-
+#[derive(Serialize)]
 struct SyncStatusView {
-    synced: bool,
     percentage: String,
-    percentage_value: f64,
+    percentage_value: String,
     device: String,
     updated_at: String,
 }
@@ -54,15 +39,8 @@ pub async fn index(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
 
-    let publications = publications::list_publications().await?;
-    let html = BooksTemplate {
-        publications: &publications,
-        nav,
-        active_nav: "books",
-    }
-    .render()?;
-
-    Ok(Html(html).into_response())
+    let books = book_cards(publications::list_publications().await?);
+    Ok(view("pages.books", data! { books, nav, active_nav => "books" }).into_response())
 }
 
 pub async fn show(
@@ -95,41 +73,71 @@ pub async fn show(
         None => None,
     };
 
-    let html = BookDetailTemplate {
-        publication: &publication,
-        sync_status: SyncStatusView::from_progress(progress),
-        nav,
-        active_nav: "books",
-    }
-    .render()?;
-
-    Ok(Html(html).into_response())
-}
-
-impl SyncStatusView {
-    fn from_progress(progress: Option<ReadingProgress>) -> Self {
-        let Some(progress) = progress else {
-            return Self {
-                synced: false,
-                percentage: String::new(),
-                percentage_value: 0.0,
-                device: String::new(),
-                updated_at: String::new(),
-            };
-        };
-
-        let pct_display = progress.percentage.clamp(0.0, 1.0);
-        Self {
-            synced: true,
-            percentage: format!("{:.0}%", pct_display * 100.0),
-            percentage_value: pct_display * 100.0,
+    let contributors: Vec<_> = publication
+        .contributors
+        .iter()
+        .map(|contributor| {
+            json!({
+                "href": format!("/authors/{}", author_key_segment(&contributor.key())),
+                "name": contributor.name,
+                "role_suffix": contributor.role_suffix(),
+            })
+        })
+        .collect();
+    let sync_status = progress.map(|progress| {
+        let percentage = progress.percentage.clamp(0.0, 1.0) * 100.0;
+        SyncStatusView {
+            percentage: format!("{percentage:.0}%"),
+            percentage_value: percentage.to_string(),
             device: progress.device,
             updated_at: progress
                 .updated_at
                 .strftime("%Y-%m-%d %H:%M UTC")
                 .to_string(),
         }
-    }
+    });
+    Ok(view(
+        "pages.book_detail",
+        data! {
+            id => publication.id,
+            title => publication.title,
+            has_cover => publication.cover_image_path.is_some(),
+            title_initial => publication.title_initial,
+            has_epub => publication.epub_path.is_some(),
+            source_identifier => publication.source_identifier,
+            original_filename => publication.original_filename,
+            contributors,
+            sync_status,
+            nav,
+            active_nav => "books",
+        },
+    )
+    .into_response())
+}
+
+pub(super) fn book_cards(publications: Vec<PublicationSummary>) -> Vec<Value> {
+    publications
+        .into_iter()
+        .map(|publication| {
+            let contributors: Vec<_> = publication
+                .contributor_links
+                .into_iter()
+                .map(|link| {
+                    json!({
+                        "href": format!("/authors/{}", author_key_segment(&link.key)),
+                        "name": link.name,
+                    })
+                })
+                .collect();
+            json!({
+                "id": publication.id,
+                "title": publication.title,
+                "title_initial": publication.title_initial,
+                "has_cover": publication.cover_image_path.is_some(),
+                "contributors": contributors,
+            })
+        })
+        .collect()
 }
 
 fn kosync_document_for_publication(publication: &PublicationDetail) -> Option<String> {

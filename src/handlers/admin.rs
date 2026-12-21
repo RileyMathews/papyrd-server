@@ -1,15 +1,17 @@
-use askama::Template;
 use axum::{
     extract::{Path, Query},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::Redirect,
 };
 use axum_extra::extract::{Form, PrivateCookieJar};
 use laravel::{
     container::Inject,
     db::{self, col, values},
+    http::{IntoResponse, Response},
     time::Timestamp,
+    view::{data, view},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
@@ -22,35 +24,7 @@ use crate::{
     state::AppState,
 };
 
-#[derive(Template)]
-#[template(path = "pages/admin_users.html")]
-struct AdminUsersTemplate<'a> {
-    users: &'a [User],
-    nav: NavView,
-    active_nav: &'static str,
-}
-
-#[derive(Template)]
-#[template(path = "pages/admin_user_permissions.html")]
-struct AdminUserPermissionsTemplate<'a> {
-    user: &'a User,
-    permission_options: Vec<PermissionOptionView>,
-    saved: bool,
-    nav: NavView,
-    active_nav: &'static str,
-}
-
-#[derive(Template)]
-#[template(path = "pages/admin_invites.html")]
-struct AdminInvitesTemplate {
-    invites: Vec<InviteView>,
-    has_invites: bool,
-    created: bool,
-    expired: bool,
-    nav: NavView,
-    active_nav: &'static str,
-}
-
+#[derive(Serialize)]
 struct PermissionOptionView {
     value: &'static str,
     label: &'static str,
@@ -58,6 +32,7 @@ struct PermissionOptionView {
     checked: bool,
 }
 
+#[derive(Serialize)]
 struct InviteView {
     id: Uuid,
     link: String,
@@ -101,14 +76,21 @@ pub async fn users(SessionJar(jar): SessionJar) -> Result<Response, AppError> {
         .order_by(User::created_at.asc())
         .get()
         .await?;
-    let html = AdminUsersTemplate {
-        users: &users,
-        nav,
-        active_nav: "admin",
-    }
-    .render()?;
-
-    Ok(Html(html).into_response())
+    let users: Vec<_> = users
+        .into_iter()
+        .map(|user| {
+            json!({
+                "id": user.id,
+                "username": user.username,
+                "created_at": user.created_at.strftime("%Y-%m-%d").to_string(),
+            })
+        })
+        .collect();
+    Ok(view(
+        "pages.admin_users",
+        data! { users, nav, active_nav => "admin" },
+    )
+    .into_response())
 }
 
 pub async fn edit_permissions_form(
@@ -128,16 +110,18 @@ pub async fn edit_permissions_form(
     };
     let active_permissions = user_permissions::permission_set_for_user(user.id).await?;
     let permission_options = permission_options(&active_permissions);
-    let html = AdminUserPermissionsTemplate {
-        user: &user,
-        permission_options,
-        saved: query.saved.is_some(),
-        nav,
-        active_nav: "admin",
-    }
-    .render()?;
-
-    Ok(Html(html).into_response())
+    Ok(view(
+        "pages.admin_user_permissions",
+        data! {
+            user_id,
+            username => user.username,
+            permission_options,
+            saved => query.saved.is_some(),
+            nav,
+            active_nav => "admin",
+        },
+    )
+    .into_response())
 }
 
 pub async fn update_permissions(
@@ -196,18 +180,17 @@ pub async fn invites(
             expires_at: expires_at.strftime("%Y-%m-%d %H:%M UTC").to_string(),
         })
         .collect();
-    let has_invites = !invites.is_empty();
-    let html = AdminInvitesTemplate {
-        invites,
-        has_invites,
-        created: query.created.is_some(),
-        expired: query.expired.is_some(),
-        nav,
-        active_nav: "invites",
-    }
-    .render()?;
-
-    Ok(Html(html).into_response())
+    Ok(view(
+        "pages.admin_invites",
+        data! {
+            invites,
+            created => query.created.is_some(),
+            expired => query.expired.is_some(),
+            nav,
+            active_nav => "invites",
+        },
+    )
+    .into_response())
 }
 
 pub async fn create_invite(

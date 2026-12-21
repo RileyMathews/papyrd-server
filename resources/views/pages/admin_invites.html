@@ -1,6 +1,6 @@
-{% extends "layout.html" %} {% block title %}Invites | Papyrd{% endblock %} {%
-block header_nav %} {% include "partials/app_nav.html" %} {% endblock %} {%
-block content %}
+{% extends "layouts.app" %}
+{% block title %}Invites | Papyrd{% endblock %}
+{% block content %}
 <section>
   <div class="page-header">
     <hgroup>
@@ -45,7 +45,7 @@ block content %}
     <p>Open invites</p>
   </hgroup>
 
-  {% if has_invites %}
+  {% if invites %}
   <table>
     <thead>
       <tr>
@@ -60,7 +60,7 @@ block content %}
       {% for invite in invites %}
       <tr>
         <td><a href="{{ invite.link }}">Invite link</a></td>
-        <td>{% if let Some(note) = invite.note %}{{ note }}{% else %}—{% endif %}</td>
+        <td>{% if invite.note is not none %}{{ invite.note }}{% else %}—{% endif %}</td>
         <td><small>{{ invite.created_by }}</small></td>
         <td><small>{{ invite.expires_at }}</small></td>
         <td>
