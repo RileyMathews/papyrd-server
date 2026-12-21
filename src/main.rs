@@ -1,6 +1,5 @@
 use std::{env, process::ExitCode};
 
-use laravel::http::middleware::{HandleCors, TrustHosts};
 use papyrd::{
     config::{Config, ConfigError},
     migration, state, web,
@@ -25,18 +24,20 @@ async fn serve() -> laravel::Result<()> {
     init_tracing();
 
     let config = Config::from_env()?;
+    let state = state::AppState::new(config.clone()).await?;
+    let laravel_state = state.clone();
     let laravel = migration::configure(&config.database_url)
+        .with_services(move |services| {
+            services.instance(laravel_state);
+        })
         .with_routing(|routing, _| {
             routing.routes(web::laravel_routes);
         })
-        .with_middleware(|middleware, _| {
-            middleware.remove::<TrustHosts>().remove::<HandleCors>();
-        })
+        .with_middleware(|middleware, _| web::middleware(middleware))
         .try_create()?;
     laravel.boot().await?;
     migration::apply(&laravel).await?;
-    let state = state::AppState::new(config.clone()).await?;
-    let app = web::app(state, laravel.into_router());
+    let app = web::app(laravel.into_router());
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
 
     info!(address = %config.bind_address, "starting server");

@@ -2,16 +2,17 @@ use std::collections::HashSet;
 
 use askama::Template;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::{Form, PrivateCookieJar};
 use chrono::{Duration, Utc};
+use laravel::container::Inject;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    auth,
+    auth::{self, SessionJar},
     domain::user::User,
     error::AppError,
     handlers::nav::NavView,
@@ -87,8 +88,8 @@ pub struct InviteForm {
 }
 
 pub async fn users(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some(current_user) = auth::current_user(state.db(), &jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
@@ -110,10 +111,10 @@ pub async fn users(
 }
 
 pub async fn edit_permissions_form(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Path(user_id): Path<Uuid>,
     Query(query): Query<PermissionQuery>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some(current_user) = auth::current_user(state.db(), &jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
@@ -142,9 +143,9 @@ pub async fn edit_permissions_form(
 }
 
 pub async fn update_permissions(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Path(user_id): Path<Uuid>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
     Form(form): Form<PermissionForm>,
 ) -> Result<Response, AppError> {
     let Some(current_user) = auth::current_user(state.db(), &jar).await? else {
@@ -166,9 +167,9 @@ pub async fn update_permissions(
 }
 
 pub async fn invites(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Query(query): Query<InvitesQuery>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some((_current_user, nav)) = invite_admin_context(&state, &jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
@@ -194,8 +195,8 @@ pub async fn invites(
 }
 
 pub async fn create_invite(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     Form(form): Form<InviteForm>,
 ) -> Result<Response, AppError> {
     let Some((current_user, _nav)) = invite_admin_context(&state, &jar).await? else {
@@ -217,9 +218,9 @@ pub async fn create_invite(
 }
 
 pub async fn expire_invite(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Path(invite_id): Path<Uuid>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some((_current_user, _nav)) = invite_admin_context(&state, &jar).await? else {
         return Ok(Redirect::to("/signin").into_response());

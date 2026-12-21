@@ -1,16 +1,16 @@
 use askama::Template;
 use axum::{
     Form,
-    extract::{Query, State},
+    extract::Query,
     http::StatusCode,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use axum_extra::extract::PrivateCookieJar;
+use laravel::container::Inject;
 use serde::Deserialize;
 use sqlx::Error as SqlxError;
 
 use crate::{
-    auth,
+    auth::{self, SessionJar},
     error::AppError,
     permissions::Permission,
     repositories::{signup_invites, user_permissions, users},
@@ -56,9 +56,9 @@ struct SigninTemplate<'a> {
 }
 
 pub async fn signup_form(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Query(query): Query<SignupQuery>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     if auth::current_user(state.db(), &jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
@@ -87,8 +87,8 @@ pub async fn signup_form(
 }
 
 pub async fn signup(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     Form(form): Form<AuthForm>,
 ) -> Result<Response, AppError> {
     if auth::current_user(state.db(), &jar).await?.is_some() {
@@ -254,8 +254,8 @@ pub async fn signup(
 }
 
 pub async fn signin_form(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     if auth::current_user(state.db(), &jar).await?.is_some() {
         return Ok(Redirect::to("/").into_response());
@@ -271,8 +271,8 @@ pub async fn signin_form(
 }
 
 pub async fn signin(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
     Form(form): Form<AuthForm>,
 ) -> Result<Response, AppError> {
     let username = form.username.trim();
@@ -323,9 +323,9 @@ pub async fn signin(
     Ok((jar, Redirect::to("/")).into_response())
 }
 
-pub async fn signout(State(state): State<AppState>, jar: PrivateCookieJar) -> impl IntoResponse {
+pub async fn signout(state: Inject<AppState>, SessionJar(jar): SessionJar) -> Response {
     let jar = auth::sign_out_jar(jar, state.session_cookie_secure());
-    (jar, Redirect::to("/signin"))
+    (jar, Redirect::to("/signin")).into_response()
 }
 
 async fn signup_availability(

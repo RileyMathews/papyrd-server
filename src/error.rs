@@ -26,6 +26,13 @@ pub enum AppError {
     OpdsUnauthorized,
 }
 
+// TODO: Revisit error handling once the Laravel migration is closer to completion.
+impl laravel::http::IntoResponse for AppError {
+    fn into_response(self) -> laravel::http::Response {
+        laravel::http::Response::from_http(IntoResponse::into_response(self))
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = match self {

@@ -1,13 +1,13 @@
 use askama::Template;
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use axum_extra::extract::PrivateCookieJar;
+use laravel::container::Inject;
 use uuid::Uuid;
 
 use crate::{
-    auth,
+    auth::{self, SessionJar},
     domain::publication::{PublicationDetail, PublicationSummary},
     error::AppError,
     handlers::nav::NavView,
@@ -42,8 +42,8 @@ struct SyncStatusView {
 }
 
 pub async fn index(
-    State(state): State<AppState>,
-    jar: PrivateCookieJar,
+    state: Inject<AppState>,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some(user) = auth::current_user(state.db(), &jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
@@ -63,9 +63,9 @@ pub async fn index(
 }
 
 pub async fn show(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Path(publication_id): Path<Uuid>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some(user) = auth::current_user(state.db(), &jar).await? else {
         return Ok(Redirect::to("/signin").into_response());
@@ -129,9 +129,9 @@ fn kosync_document_for_publication(publication: &PublicationDetail) -> Option<St
 }
 
 pub async fn delete(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     Path(publication_id): Path<Uuid>,
-    jar: PrivateCookieJar,
+    SessionJar(jar): SessionJar,
 ) -> Result<Response, AppError> {
     let Some(user) = auth::current_user(state.db(), &jar).await? else {
         return Ok(Redirect::to("/signin").into_response());

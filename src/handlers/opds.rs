@@ -1,10 +1,11 @@
 use askama::filters::urlencode;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use chrono::{SecondsFormat, Utc};
+use laravel::container::Inject;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -24,7 +25,7 @@ pub struct PaginationParams {
     per_page: Option<i64>,
 }
 
-pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
+pub async fn root(state: Inject<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
     require_basic_auth(state.db(), &headers).await?;
 
     let feed = OpdsFeed {
@@ -45,7 +46,7 @@ pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> Result<R
 }
 
 pub async fn publications_feed(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, AppError> {
@@ -61,7 +62,7 @@ pub async fn publications_feed(
 }
 
 pub async fn recent_publications_feed(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, AppError> {
@@ -83,7 +84,7 @@ pub async fn recent_publications_feed(
 }
 
 pub async fn authors_feed(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     require_basic_auth(state.db(), &headers).await?;
@@ -113,7 +114,7 @@ pub async fn authors_feed(
 }
 
 pub async fn author_publications_feed(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Path(author_key): Path<String>,
     Query(params): Query<PaginationParams>,
@@ -141,7 +142,7 @@ pub async fn author_publications_feed(
 }
 
 pub async fn publication_document(
-    State(state): State<AppState>,
+    state: Inject<AppState>,
     headers: HeaderMap,
     Path(publication_id): Path<Uuid>,
 ) -> Result<Response, AppError> {
