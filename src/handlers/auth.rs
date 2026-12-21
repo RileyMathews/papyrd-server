@@ -95,14 +95,14 @@ pub async fn signup(
 
     let username = form.username.trim();
     let password = form.password.trim();
-    let normalized_username = match auth::normalize_username(username) {
-        Some(normalized_username) if !password.is_empty() => normalized_username,
-        invalid => {
-            let error = if invalid.is_none() {
-                "Username is required."
-            } else {
-                "Password is required."
-            };
+    let username_result = auth::normalize_username(username)
+        .ok_or("Username is required.")
+        .and_then(|normalized| {
+            auth::password_validation_error(password).map_or(Ok(normalized), Err)
+        });
+    let normalized_username = match username_result {
+        Ok(normalized) => normalized,
+        Err(error) => {
             return Ok(view(
                 "pages.signup",
                 data! {
@@ -131,8 +131,7 @@ pub async fn signup(
         .into_response());
     }
 
-    let password_hash = auth::hash_password(password)?;
-    let kosync_userkey_hash = auth::hash_kosync_userkey(&auth::kosync_userkey(password))?;
+    let (password_hash, kosync_userkey_hash) = auth::hash_credentials(password).await?;
     let mut transaction = db::begin().await?;
     let created_result = transaction
         .scope(async |transaction| {
@@ -217,7 +216,7 @@ pub async fn signup(
         }
         Err(error) => return Err(error),
     };
-    let jar = auth::sign_in_jar(jar, created.id, state.session_cookie_secure());
+    let jar = auth::sign_in_jar(jar, &created, state.session_cookie_secure());
 
     Ok(Response::from_http(
         axum::response::IntoResponse::into_response((jar, Redirect::to("/"))),
@@ -255,11 +254,7 @@ pub async fn signin(
         .into_response());
     }
 
-    let Some(user) = User::query()
-        .filter(User::normalized_username.eq(normalized_username))
-        .first()
-        .await?
-    else {
+    let Some(user) = auth::password_auth_user(&normalized_username, password).await? else {
         return Ok(view(
             "pages.signin",
             data! { username, error => "Invalid username or password." },
@@ -267,15 +262,7 @@ pub async fn signin(
         .into_response());
     };
 
-    if !auth::verify_password(password, &user.password_hash)? {
-        return Ok(view(
-            "pages.signin",
-            data! { username, error => "Invalid username or password." },
-        )
-        .into_response());
-    }
-
-    let jar = auth::sign_in_jar(jar, user.id, state.session_cookie_secure());
+    let jar = auth::sign_in_jar(jar, &user, state.session_cookie_secure());
     Ok(Response::from_http(
         axum::response::IntoResponse::into_response((jar, Redirect::to("/"))),
     ))
