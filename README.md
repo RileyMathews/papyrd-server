@@ -1,3 +1,6 @@
+> [!IMPORTANT]  
+> Active migration in process. If upgrading from versions older than 1.1.1 please read the upgrade section below.
+
 # Papyrd Server
 Papyrd is an eBook server that implements OPDS for eBook discovery and download as well as Kosync for reading progress sync.
 Right now it is a minimal implementation that implements basic eBook uploading and the minimal work needed for Kosync and OPDS to work.
@@ -108,3 +111,20 @@ and can be manually expired from the invite list. The invite expiration defaults
 Also by default all users after the first have no 'edit' permissions. Users can read and download all books by default
 but they cannot delete or upload books and they cannot edit other users permissions. Permissions can be assigned
 via the users tab in the web app.
+
+# Upgrading
+I have worked to migrate the app to use laravel rust after initially writing the app in my own Franken-framework glued together by hand.
+I believe this will long term improve the stability and security posture of the app by trusting a team with experience building
+strong web frameworks. The migration process may require some manual intervention.
+
+## Database
+Migrations were moved over to the laravel migration system. Due to this if you try to upgrade past 1.0.0
+without first running that version you may encounter an error. If you see the migration error
+when starting up your app try running the 1.0.0 version of the app first and then moving to latest.
+
+## Password hashes
+Laravel uses a different password hashing algorithm than my initial implementation.
+In version 1.1.1 a live migration system was added where as you login we migrate
+your password to the new hash. At some version in the future this will be
+deprecated and you will need to run a manual reset command on the server
+to update your password.
