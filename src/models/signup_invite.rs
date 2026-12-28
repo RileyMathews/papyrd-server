@@ -1,9 +1,14 @@
 use laravel::{
+    auth::policy,
     db::{self, Condition},
     model::model,
     time::Timestamp,
 };
 use uuid::Uuid;
+
+use crate::permissions::Permission;
+
+use super::user::User;
 
 #[model]
 pub struct SignupInvite {
@@ -24,5 +29,14 @@ impl SignupInvite {
         Self::revoked_at.is_null()
             & Self::used_at.is_null()
             & Self::expires_at.expr().gt(db::raw!("now()"))
+    }
+}
+
+pub struct SignupInvitePolicy;
+
+#[policy]
+impl SignupInvitePolicy {
+    pub async fn manage(user: &User) -> laravel::Result<bool> {
+        user.has_permission(Permission::UserInvitesCreate).await
     }
 }

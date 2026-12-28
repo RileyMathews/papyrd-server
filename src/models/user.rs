@@ -1,5 +1,12 @@
-use laravel::{auth::Authenticatable, hash::PasswordHash, model::model, time::Timestamp};
+use laravel::{
+    auth::{Authenticatable, policy},
+    hash::PasswordHash,
+    model::model,
+    time::Timestamp,
+};
 use uuid::Uuid;
+
+use crate::{permissions::Permission, repositories::user_permissions};
 
 #[model]
 pub struct User {
@@ -27,5 +34,22 @@ impl Authenticatable for User {
 
     fn remember_token(&self) -> Option<&str> {
         None
+    }
+}
+
+impl User {
+    pub(crate) async fn has_permission(&self, permission: Permission) -> laravel::Result<bool> {
+        let permissions =
+            laravel::once_for(self.id, user_permissions::permission_set_for_user).await?;
+        Ok(permissions.contains(permission))
+    }
+}
+
+pub struct UserPolicy;
+
+#[policy]
+impl UserPolicy {
+    pub async fn manage_permissions(user: &User) -> laravel::Result<bool> {
+        user.has_permission(Permission::UserPermissionsEdit).await
     }
 }

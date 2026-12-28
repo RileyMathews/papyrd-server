@@ -78,6 +78,33 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
     let reader = user(&app, "reader").await?;
 
     let permissions_url = format!("/admin/users/{}/permissions", reader.id);
+    app.get("/admin/users")
+        .acting_as(&reader)
+        .await
+        .assert_forbidden();
+    app.get(format!("{permissions_url}/edit"))
+        .acting_as(&reader)
+        .await
+        .assert_forbidden();
+    app.patch(&permissions_url)
+        .acting_as(&reader)
+        .form([("permissions", "unknown")])
+        .await
+        .assert_forbidden();
+    app.get("/admin/invites")
+        .acting_as(&reader)
+        .await
+        .assert_forbidden();
+    app.post("/admin/invites")
+        .acting_as(&reader)
+        .form([("note", "Unauthorized invite")])
+        .await
+        .assert_forbidden();
+    app.delete(format!("/admin/invites/{}", invite.id))
+        .acting_as(&reader)
+        .await
+        .assert_forbidden();
+
     app.get(format!("{permissions_url}/edit"))
         .acting_as(&admin)
         .await
@@ -97,6 +124,10 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
             .await?;
         assert!(permissions.contains(Permission::PublicationUpload));
         assert!(permissions.contains(Permission::PublicationDelete));
+        app.get("/books/create")
+            .acting_as(&reader)
+            .await
+            .assert_ok();
         app.patch(&permissions_url)
             .acting_as(&admin)
             .form([("other", "unused")])
@@ -109,6 +140,22 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
         assert!(!permissions.contains(Permission::PublicationDelete));
     }
 
+    app.get("/books")
+        .acting_as(&reader)
+        .await
+        .assert_ok()
+        .assert_dont_see("href=\"http://localhost/books/create\"")
+        .assert_dont_see("href=\"http://localhost/admin/users\"")
+        .assert_dont_see("href=\"http://localhost/admin/invites\"");
+    app.get("/books/create")
+        .acting_as(&reader)
+        .await
+        .assert_forbidden();
+    app.post("/books")
+        .acting_as(&reader)
+        .form([("files", "invalid")])
+        .await
+        .assert_forbidden();
     app.get("/books/create")
         .acting_as(&admin)
         .await
@@ -166,6 +213,15 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
         .assert_ok()
         .assert_see("Request Test Book");
     let book_url = format!("/books/{}", book.id);
+    app.get(&book_url)
+        .acting_as(&reader)
+        .await
+        .assert_ok()
+        .assert_dont_see("Delete book");
+    app.delete(&book_url)
+        .acting_as(&reader)
+        .await
+        .assert_forbidden();
     let synced_at = app
         .scope(async || {
             ReadingProgress::save(admin.id, &document, "1", 0.5, "E-reader", None).await
