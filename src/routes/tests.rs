@@ -36,11 +36,38 @@ async fn protocol_routes_keep_their_unauthorized_responses() {
         .assert_exact_json(json!({ "code": 2001, "message": "Unauthorized" }));
 
     app.post("/users/create")
-        .header("x-http-method-override", "DELETE")
+        .json(json!({ "username": "reader", "password": "client-key" }))
+        .header("accept", "application/vnd.koreader.v1+json")
         .await
         .assert_status(402)
         .assert_header("content-type", "application/vnd.koreader.v1+json")
-        .assert_json(json!({ "code": 2005, "message": "User registration is disabled." }));
+        .assert_exact_json(json!({ "code": 2005, "message": "User registration is disabled." }));
+}
+
+#[tokio::test]
+async fn production_requests_use_the_configured_host_and_security_headers() {
+    let app = browser_app()
+        .with_envs([
+            ("APP_ENV", "production"),
+            ("APP_URL", "https://books.example.test"),
+        ])
+        .create();
+
+    app.get("/healthcheck")
+        .header("host", "books.example.test")
+        .await
+        .assert_ok()
+        .assert_header("x-frame-options", "SAMEORIGIN")
+        .assert_header("x-content-type-options", "nosniff");
+    app.get("/healthcheck")
+        .header("host", "other.example.test")
+        .await
+        .assert_status(400);
+    app.get("/static/app.css")
+        .header("host", "books.example.test")
+        .await
+        .assert_ok()
+        .assert_header("x-content-type-options", "nosniff");
 }
 
 #[tokio::test]

@@ -16,12 +16,10 @@ use super::books;
 #[laravel::input]
 #[validate(anyone)]
 pub struct RegistrationForm {
-    #[serde(default)]
     #[validate(required.message("Username is required."))]
-    username: String,
-    #[serde(default)]
+    username: Option<String>,
     #[validate(required.message("Password is required."))]
-    password: String,
+    password: Option<String>,
     invite: Option<String>,
 }
 
@@ -61,8 +59,8 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
         return Ok(signup_page(&availability, invite_key, "", None));
     }
 
-    let username = form.username.trim();
-    let password = form.password.trim();
+    let username = form.username.as_deref().unwrap_or_default().trim();
+    let password = form.password.as_deref().unwrap_or_default().trim();
     match form.validate().await {
         Ok(()) => {}
         Err(ValidationError::Invalid(errors)) => {
