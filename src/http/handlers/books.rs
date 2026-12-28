@@ -15,12 +15,16 @@ use crate::{
         publication::{PublicationDetail, PublicationSummary},
         reading_progress::ReadingProgress,
     },
-    handlers::nav::NavView,
     models::user::User,
     permissions::Permission,
     repositories::{publications, user_permissions},
     state::AppState,
 };
+
+mod uploads;
+
+use super::nav::NavView;
+pub use uploads::{create, store};
 
 use super::author_key_segment;
 
@@ -34,7 +38,7 @@ struct SyncStatusView {
 
 pub async fn index(auth: Auth<User>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/signin").into_response());
+        return Ok(Redirect::to("/login").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
@@ -45,7 +49,7 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Response> {
 
 pub async fn show(Path(publication_id): Path<Uuid>, auth: Auth<User>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/signin").into_response());
+        return Ok(Redirect::to("/login").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
@@ -145,13 +149,13 @@ fn kosync_document_for_publication(publication: &PublicationDetail) -> Option<St
         .map(str::to_owned)
 }
 
-pub async fn delete(
+pub async fn destroy(
     state: Inject<AppState>,
     Path(publication_id): Path<Uuid>,
     auth: Auth<User>,
 ) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/signin").into_response());
+        return Ok(Redirect::to("/login").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationDelete)?;

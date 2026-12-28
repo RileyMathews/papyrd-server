@@ -12,7 +12,7 @@
   <article class="pico-background-red-150 pico-color-red-650">{{ error }}</article>
   {% endif %}
 
-  <form method="post" action="/signin">
+  <form method="post" action="/login">
     {{ csrf_field() }}
     <label>
       Username
@@ -38,7 +38,7 @@
 
   <p>
     Need an account?
-    <a href="/signup">Create one</a>
+    <a href="/register">Create one</a>
   </p>
 </article>
 {% endblock %}

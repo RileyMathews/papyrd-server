@@ -1,8 +1,8 @@
+use crate::{auth, models::user::User};
 use laravel::{
     Error,
     console::{Console, command},
 };
-use papyrd::{auth, models::user::User};
 
 #[command("user:reset-password")]
 pub async fn reset_password(console: &mut Console, username: String) -> laravel::Result<()> {

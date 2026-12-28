@@ -19,6 +19,7 @@
   {% endif %}
 
   <form method="post" action="/admin/users/{{ user_id }}/permissions">
+    <input type="hidden" name="_method" value="PATCH" />
     {{ csrf_field() }}
     <fieldset>
       <legend>Permissions</legend>

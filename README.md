@@ -105,7 +105,7 @@ To use the kosync server for progress syncing you should just configure kosync w
 By default the server disables signups after the first user has signed up. You can override this behavior by setting the environment variable 
 `PAPYRD_DISABLE_SIGNUP_AFTER_FIRST_USER` to `false`. This is done as a preventative measure for publically exposed instances.
 When signups are disabled, users with the `Invite users` permission can create one-time invite links from the web app.
-Invite links unlock the signup page when passed as `/signup?invite=<key>`, expire after `PAPYRD_INVITE_EXPIRATION_SECONDS`,
+Invite links unlock the registration page when passed as `/register?invite=<key>`, expire after `PAPYRD_INVITE_EXPIRATION_SECONDS`,
 and can be manually expired from the invite list. The invite expiration defaults to `86400` seconds.
 
 Also by default all users after the first have no 'edit' permissions. Users can read and download all books by default

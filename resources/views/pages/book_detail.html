@@ -14,10 +14,11 @@
     {% endif %} {% if nav.can_delete_publications %}
     <form
       method="post"
-      action="/books/{{ id }}/delete"
+      action="/books/{{ id }}"
       class="detail-delete-form"
       id="delete-form"
     >
+      <input type="hidden" name="_method" value="DELETE" />
       {{ csrf_field() }}
       <button type="button" class="outline contrast" id="delete-btn">
         Delete book
