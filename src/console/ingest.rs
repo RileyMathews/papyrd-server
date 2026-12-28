@@ -171,10 +171,11 @@ async fn process_file(ingest_root: &Path, path: &Path) -> Result<(), std::io::Er
 
     let metadata = tokio::fs::metadata(path).await?;
     let bytes = tokio::fs::read(path).await?;
+    let byte_len = bytes.len();
     let has_zip_signature = bytes.starts_with(b"PK");
     debug!(
         path = %path.display(),
-        byte_len = bytes.len(),
+        byte_len,
         metadata_len = metadata.len(),
         has_zip_signature,
         "read ingest candidate file"
@@ -186,7 +187,7 @@ async fn process_file(ingest_root: &Path, path: &Path) -> Result<(), std::io::Er
 
     info!(path = %path.display(), "starting ingest");
 
-    match ingest::ingest_epub(original_filename, &bytes).await {
+    match ingest::ingest_epub(original_filename, bytes).await {
         Ok(ingested) => {
             info!(path = %path.display(), title = %ingested.title, "ingest succeeded");
             let _ = tokio::fs::remove_file(path).await;
@@ -199,7 +200,7 @@ async fn process_file(ingest_root: &Path, path: &Path) -> Result<(), std::io::Er
             warn!(
                 path = %path.display(),
                 reason = %message,
-                byte_len = bytes.len(),
+                byte_len,
                 has_zip_signature,
                 "invalid ingest file, moving to failed/"
             );

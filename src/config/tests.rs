@@ -20,7 +20,6 @@ fn papyrd_keeps_its_deployment_defaults() {
     assert_eq!(config.server.host, "127.0.0.1");
     assert_eq!(config.server.port, 3000);
     assert_eq!(config.database.connections["postgres"].max_connections, 5);
-    assert_eq!(settings.media_root, Path::new("/srv/papyrd/storage/media"));
     assert_eq!(
         settings.ingest_root,
         Path::new("/srv/papyrd/storage/ingest")
@@ -54,7 +53,6 @@ fn laravel_overrides_apply_alongside_legacy_deployment_settings() {
     assert_eq!(config.server.host, "0.0.0.0");
     assert_eq!(config.server.port, 8080);
     assert_eq!(config.database.connections["postgres"].max_connections, 8);
-    assert_eq!(settings.media_root, Path::new("/mnt/library/media"));
     assert_eq!(settings.ingest_root, Path::new("/srv/papyrd/drop"));
     assert!(!settings.disable_signup_after_first_user);
     assert_eq!(settings.invite_lifetime, Duration::from_secs(3600));
@@ -97,16 +95,19 @@ fn invalid_settings_are_reported_at_startup() {
 }
 
 #[tokio::test]
-async fn media_disk_matches_the_ingest_path_with_a_relative_base_path() {
-    let app = app().with_env("APP_BASE_PATH", "papyrd-test-base").create();
-    app.scope(async || {
-        let config = laravel::config();
-        let media_root = &config.section::<Papyrd>().media_root;
-        let disk = laravel::storage::disk("media").unwrap();
-        assert_eq!(
-            disk.path("").unwrap().as_deref(),
-            Some(media_root.as_path())
-        );
-    })
-    .await;
+async fn media_disk_resolves_against_the_base_path_or_absolute_storage_root() {
+    for (storage_root, expected) in [
+        ("storage", "papyrd-test-base/storage/media"),
+        ("/mnt/library", "/mnt/library/media"),
+    ] {
+        let app = app()
+            .with_env("APP_BASE_PATH", "papyrd-test-base")
+            .with_env("PAPYRD_STORAGE_ROOT", storage_root)
+            .create();
+        app.scope(async || {
+            let disk = laravel::storage::disk("media").unwrap();
+            assert_eq!(disk.path("").unwrap().as_deref(), Some(Path::new(expected)));
+        })
+        .await;
+    }
 }
