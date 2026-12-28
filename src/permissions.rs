@@ -69,8 +69,4 @@ impl PermissionSet {
     pub fn contains(&self, permission: Permission) -> bool {
         self.permissions.contains(&permission)
     }
-
-    pub fn require(&self, permission: Permission) -> laravel::Result<()> {
-        laravel::abort_unless(self.contains(permission), 403)
-    }
 }

@@ -1,10 +1,13 @@
 use laravel::{
+    auth::policy,
     model::{HasMany, model},
     time::{Timestamp, civil::Date},
 };
 use uuid::Uuid;
 
-use super::asset::Asset;
+use crate::permissions::Permission;
+
+use super::{asset::Asset, user::User};
 
 #[model]
 pub struct Publication {
@@ -22,4 +25,17 @@ pub struct Publication {
     pub cover_images: HasMany<Asset>,
     #[has_many(filter = Asset::kind.eq("primary_epub"))]
     pub primary_epubs: HasMany<Asset>,
+}
+
+pub struct PublicationPolicy;
+
+#[policy]
+impl PublicationPolicy {
+    pub async fn upload(user: &User) -> laravel::Result<bool> {
+        user.has_permission(Permission::PublicationUpload).await
+    }
+
+    pub async fn delete(user: &User) -> laravel::Result<bool> {
+        user.has_permission(Permission::PublicationDelete).await
+    }
 }

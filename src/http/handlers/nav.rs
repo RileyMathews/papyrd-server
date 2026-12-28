@@ -1,8 +1,7 @@
-use crate::{
-    models::user::User,
-    permissions::{Permission, PermissionSet},
-    repositories::user_permissions,
-};
+use laravel::auth::Authorizable;
+use serde::Serialize;
+
+use crate::models::{PublicationPolicy, SignupInvitePolicy, UserPolicy, user::User};
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct NavView {
@@ -14,17 +13,11 @@ pub struct NavView {
 
 impl NavView {
     pub async fn for_user(user: &User) -> laravel::Result<Self> {
-        let permissions = user_permissions::permission_set_for_user(user.id).await?;
-        Ok(Self::from_permissions(&permissions))
-    }
-
-    pub fn from_permissions(permissions: &PermissionSet) -> Self {
-        Self {
-            can_edit_permissions: permissions.contains(Permission::UserPermissionsEdit),
-            can_invite_users: permissions.contains(Permission::UserInvitesCreate),
-            can_upload_publications: permissions.contains(Permission::PublicationUpload),
-            can_delete_publications: permissions.contains(Permission::PublicationDelete),
-        }
+        Ok(Self {
+            can_edit_permissions: user.can(UserPolicy::manage_permissions, ()).await?,
+            can_invite_users: user.can(SignupInvitePolicy::manage, ()).await?,
+            can_upload_publications: user.can(PublicationPolicy::upload, ()).await?,
+            can_delete_publications: user.can(PublicationPolicy::delete, ()).await?,
+        })
     }
 }
-use serde::Serialize;

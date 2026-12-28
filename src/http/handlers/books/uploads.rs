@@ -3,9 +3,7 @@ use serde::Serialize;
 
 use crate::{
     ingest::{self, IngestError},
-    models::user::User,
-    permissions::Permission,
-    repositories::user_permissions,
+    models::{PublicationPolicy, user::User},
 };
 
 use super::NavView;
@@ -42,7 +40,8 @@ enum UploadStatus {
 }
 
 pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<View> {
-    let nav = upload_nav(&user).await?;
+    user.authorize(PublicationPolicy::upload, ()).await?;
+    let nav = NavView::for_user(&user).await?;
     Ok(upload_page(nav, Vec::new(), false))
 }
 
@@ -50,7 +49,8 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     request: Request,
 ) -> laravel::Result<View> {
-    let nav = upload_nav(&user).await?;
+    user.authorize(PublicationPolicy::upload, ()).await?;
+    let nav = NavView::for_user(&user).await?;
     let form: UploadForm = request.validate().await?;
     let mut results = Vec::new();
     for file in form.files.into_iter().chain(form.epubs).chain(form.epub) {
@@ -61,12 +61,6 @@ pub async fn store(
     }
 
     Ok(upload_page(nav, results, true))
-}
-
-async fn upload_nav(user: &User) -> laravel::Result<NavView> {
-    let permissions = user_permissions::permission_set_for_user(user.id).await?;
-    permissions.require(Permission::PublicationUpload)?;
-    Ok(NavView::from_permissions(&permissions))
 }
 
 fn upload_page(nav: NavView, results: Vec<UploadResult>, submitted: bool) -> View {

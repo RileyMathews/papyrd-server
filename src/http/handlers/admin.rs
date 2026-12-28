@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     config::Papyrd,
-    models::{signup_invite::SignupInvite, user::User},
+    models::{SignupInvitePolicy, UserPolicy, signup_invite::SignupInvite, user::User},
     permissions::{Permission, PermissionSet},
     repositories::user_permissions,
 };
@@ -28,10 +28,10 @@ pub mod users {
     }
 
     pub async fn index(Authenticated(current_user): Authenticated<User>) -> laravel::Result<View> {
-        let current_permissions =
-            user_permissions::permission_set_for_user(current_user.id).await?;
-        current_permissions.require(Permission::UserPermissionsEdit)?;
-        let nav = NavView::from_permissions(&current_permissions);
+        current_user
+            .authorize(UserPolicy::manage_permissions, ())
+            .await?;
+        let nav = NavView::for_user(&current_user).await?;
 
         let users = db::table("users")
             .select((User::id, User::username, User::created_at))
@@ -74,10 +74,10 @@ pub mod permissions {
         Params(user_id): Params<Uuid>,
         Query(query): Query<PermissionQuery>,
     ) -> laravel::Result<Response> {
-        let current_permissions =
-            user_permissions::permission_set_for_user(current_user.id).await?;
-        current_permissions.require(Permission::UserPermissionsEdit)?;
-        let nav = NavView::from_permissions(&current_permissions);
+        current_user
+            .authorize(UserPolicy::manage_permissions, ())
+            .await?;
+        let nav = NavView::for_user(&current_user).await?;
 
         let Some(user) = User::find(user_id).await? else {
             return Ok(redirect!(users::index).status(303).into_response());
@@ -103,9 +103,9 @@ pub mod permissions {
         Params(user_id): Params<Uuid>,
         request: Request,
     ) -> laravel::Result<Redirect> {
-        let current_permissions =
-            user_permissions::permission_set_for_user(current_user.id).await?;
-        current_permissions.require(Permission::UserPermissionsEdit)?;
+        current_user
+            .authorize(UserPolicy::manage_permissions, ())
+            .await?;
 
         if !User::query().filter(User::id.eq(user_id)).exists().await? {
             return Ok(redirect!(users::index).status(303));
@@ -200,8 +200,8 @@ pub mod invites {
         Authenticated(user): Authenticated<User>,
         Query(query): Query<InvitesQuery>,
     ) -> laravel::Result<View> {
-        let permissions = invite_permissions(&user).await?;
-        let nav = NavView::from_permissions(&permissions);
+        user.authorize(SignupInvitePolicy::manage, ()).await?;
+        let nav = NavView::for_user(&user).await?;
 
         let invites = db::table("signup_invites")
             .filter(SignupInvite::open())
@@ -232,7 +232,7 @@ pub mod invites {
         Authenticated(user): Authenticated<User>,
         request: Request,
     ) -> laravel::Result<Redirect> {
-        invite_permissions(&user).await?;
+        user.authorize(SignupInvitePolicy::manage, ()).await?;
         let form: InviteForm = request.validate().await?;
         let note = form
             .note
@@ -256,7 +256,7 @@ pub mod invites {
         Authenticated(user): Authenticated<User>,
         Params(invite_id): Params<Uuid>,
     ) -> laravel::Result<Redirect> {
-        invite_permissions(&user).await?;
+        user.authorize(SignupInvitePolicy::manage, ()).await?;
 
         SignupInvite::query()
             .filter(SignupInvite::open() & SignupInvite::id.eq(invite_id))
@@ -264,11 +264,5 @@ pub mod invites {
             .await?;
 
         Ok(redirect!(index, expired = 1).status(303))
-    }
-
-    async fn invite_permissions(user: &User) -> laravel::Result<PermissionSet> {
-        let permissions = user_permissions::permission_set_for_user(user.id).await?;
-        permissions.require(Permission::UserInvitesCreate)?;
-        Ok(permissions)
     }
 }
