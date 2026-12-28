@@ -16,6 +16,7 @@
   {% endif %}
 
   <form method="post" action="/upload" enctype="multipart/form-data">
+    {{ csrf_field() }}
     <label>
       EPUB files
       <input

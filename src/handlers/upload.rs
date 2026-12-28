@@ -1,6 +1,7 @@
 use axum::{body::Bytes, extract::Multipart, response::Redirect};
 use laravel::{
     ErrorContext,
+    auth::Auth,
     container::Inject,
     http::{IntoResponse, Response},
     view::{data, view},
@@ -8,7 +9,7 @@ use laravel::{
 use serde::Serialize;
 
 use crate::{
-    auth::{self, SessionJar},
+    domain::user::User,
     handlers::nav::NavView,
     ingest::{self, IngestError},
     permissions::Permission,
@@ -32,8 +33,8 @@ struct UploadResult {
     message: String,
 }
 
-pub async fn upload_form(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
-    let Some(user) = auth::current_user(&jar).await? else {
+pub async fn upload_form(auth: Auth<User>) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
@@ -55,10 +56,10 @@ pub async fn upload_form(SessionJar(jar): SessionJar) -> laravel::Result<Respons
 
 pub async fn upload(
     state: Inject<AppState>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
     mut multipart: Multipart,
 ) -> laravel::Result<Response> {
-    let Some(user) = auth::current_user(&jar).await? else {
+    let Some(user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;

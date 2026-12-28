@@ -2,8 +2,9 @@ use axum::{
     extract::{Path, Query},
     response::Redirect,
 };
-use axum_extra::extract::{Form, PrivateCookieJar};
+use axum_extra::extract::Form;
 use laravel::{
+    auth::Auth,
     container::Inject,
     db::{self, col, values},
     http::{IntoResponse, Response},
@@ -15,7 +16,6 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    auth::{self, SessionJar},
     domain::user::User,
     handlers::nav::NavView,
     permissions::{Permission, PermissionSet},
@@ -62,8 +62,8 @@ pub struct InviteForm {
     note: Option<String>,
 }
 
-pub async fn users(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
-    let Some(current_user) = auth::current_user(&jar).await? else {
+pub async fn users(auth: Auth<User>) -> laravel::Result<Response> {
+    let Some(current_user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let current_permissions = user_permissions::permission_set_for_user(current_user.id).await?;
@@ -95,9 +95,9 @@ pub async fn users(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
 pub async fn edit_permissions_form(
     Path(user_id): Path<Uuid>,
     Query(query): Query<PermissionQuery>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
 ) -> laravel::Result<Response> {
-    let Some(current_user) = auth::current_user(&jar).await? else {
+    let Some(current_user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let current_permissions = user_permissions::permission_set_for_user(current_user.id).await?;
@@ -125,10 +125,10 @@ pub async fn edit_permissions_form(
 
 pub async fn update_permissions(
     Path(user_id): Path<Uuid>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
     Form(form): Form<PermissionForm>,
 ) -> laravel::Result<Response> {
-    let Some(current_user) = auth::current_user(&jar).await? else {
+    let Some(current_user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let current_permissions = user_permissions::permission_set_for_user(current_user.id).await?;
@@ -148,9 +148,9 @@ pub async fn update_permissions(
 
 pub async fn invites(
     Query(query): Query<InvitesQuery>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
 ) -> laravel::Result<Response> {
-    let Some((_current_user, nav)) = invite_admin_context(&jar).await? else {
+    let Some((_current_user, nav)) = invite_admin_context(&auth).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
@@ -194,10 +194,10 @@ pub async fn invites(
 
 pub async fn create_invite(
     state: Inject<AppState>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
     Form(form): Form<InviteForm>,
 ) -> laravel::Result<Response> {
-    let Some((current_user, _nav)) = invite_admin_context(&jar).await? else {
+    let Some((current_user, _nav)) = invite_admin_context(&auth).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
@@ -219,9 +219,9 @@ pub async fn create_invite(
 
 pub async fn expire_invite(
     Path(invite_id): Path<Uuid>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
 ) -> laravel::Result<Response> {
-    let Some((_current_user, _nav)) = invite_admin_context(&jar).await? else {
+    let Some((_current_user, _nav)) = invite_admin_context(&auth).await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
 
@@ -262,8 +262,8 @@ fn parse_permissions(values: &[String]) -> laravel::Result<Vec<Permission>> {
     Ok(permissions)
 }
 
-async fn invite_admin_context(jar: &PrivateCookieJar) -> laravel::Result<Option<(User, NavView)>> {
-    let Some(current_user) = auth::current_user(jar).await? else {
+async fn invite_admin_context(auth: &Auth<User>) -> laravel::Result<Option<(User, NavView)>> {
+    let Some(current_user) = auth.user().await? else {
         return Ok(None);
     };
     let current_permissions = user_permissions::permission_set_for_user(current_user.id).await?;

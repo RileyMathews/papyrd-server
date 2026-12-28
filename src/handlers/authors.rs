@@ -1,20 +1,21 @@
 use axum::{extract::Path, response::Redirect};
 use laravel::{
+    auth::Auth,
     http::{IntoResponse, Response},
     view::{data, view},
 };
 use serde_json::json;
 
 use crate::{
-    auth::{self, SessionJar},
+    domain::user::User,
     handlers::nav::NavView,
     repositories::{publications, user_permissions},
 };
 
 use super::{author_key_segment, books::book_cards};
 
-pub async fn index(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
-    let Some(user) = auth::current_user(&jar).await? else {
+pub async fn index(auth: Auth<User>) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
@@ -39,11 +40,8 @@ pub async fn index(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
     .into_response())
 }
 
-pub async fn show(
-    Path(author_key): Path<String>,
-    SessionJar(jar): SessionJar,
-) -> laravel::Result<Response> {
-    let Some(user) = auth::current_user(&jar).await? else {
+pub async fn show(Path(author_key): Path<String>, auth: Auth<User>) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;

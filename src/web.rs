@@ -9,15 +9,7 @@ use laravel::http::{
 
 use crate::handlers;
 
-pub fn laravel_routes(routes: &mut laravel::routing::Router) {
-    routes.get("/", handlers::books::index);
-    routes.get("/books", handlers::books::index);
-    routes.get("/books/{id}", handlers::books::show);
-    routes.post("/books/{id}/delete", handlers::books::delete);
-    routes.get("/books/{id}/cover", handlers::assets::cover_image);
-    routes.get("/books/{id}/download", handlers::assets::download_epub);
-    routes.get("/authors", handlers::authors::index);
-    routes.get("/authors/{author_key}", handlers::authors::show);
+pub fn protocol_routes(routes: &mut laravel::routing::Router) {
     routes.get("/opds", handlers::opds::root);
     routes.get("/opds/publications", handlers::opds::publications_feed);
     routes.get(
@@ -53,6 +45,17 @@ pub fn laravel_routes(routes: &mut laravel::routing::Router) {
     routes.put("/syncs/progress", handlers::kosync::update_progress);
     routes.get("/syncs/progress/{document}", handlers::kosync::get_progress);
     routes.get("/healthcheck", handlers::kosync::healthcheck);
+}
+
+pub fn browser_routes(routes: &mut laravel::routing::Router) {
+    routes.get("/", handlers::books::index);
+    routes.get("/books", handlers::books::index);
+    routes.get("/books/{id}", handlers::books::show);
+    routes.post("/books/{id}/delete", handlers::books::delete);
+    routes.get("/books/{id}/cover", handlers::assets::cover_image);
+    routes.get("/books/{id}/download", handlers::assets::download_epub);
+    routes.get("/authors", handlers::authors::index);
+    routes.get("/authors/{author_key}", handlers::authors::show);
     routes.get("/admin/users", handlers::admin::users);
     routes.get(
         "/admin/users/{id}/permissions",
@@ -93,13 +96,15 @@ mod tests {
     use laravel::{Application, testing::MakesHttpRequests};
     use serde_json::json;
 
-    use super::{laravel_routes, middleware};
+    use super::{browser_routes, middleware, protocol_routes};
+    use crate::{auth::BrowserUsers, config::configure_browser_sessions};
 
     #[tokio::test]
     async fn protocol_routes_keep_their_unauthorized_responses() {
         let app = Application::configure()
             .with_routing(|routing, _| {
-                routing.routes(laravel_routes);
+                routing.web(browser_routes);
+                routing.routes(protocol_routes);
             })
             .with_middleware(|config, _| middleware(config))
             .try_create()
@@ -121,5 +126,58 @@ mod tests {
             .assert_unauthorized()
             .assert_header("content-type", "application/vnd.koreader.v1+json")
             .assert_json(json!({ "code": 2001, "message": "Unauthorized" }));
+
+        app.put("/syncs/progress")
+            .header("sec-fetch-site", "cross-site")
+            .json(
+                json!({ "document": "test", "progress": "1", "percentage": 0.1, "device": "test" }),
+            )
+            .await
+            .assert_unauthorized();
+    }
+
+    #[tokio::test]
+    async fn signin_form_posts_with_the_browser_session_token() {
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("PAPYRD_SESSION_SECRET", "test-only-secret")
+            .with_config(configure_browser_sessions)
+            .with_services(|services| {
+                services.singleton(async |_| Ok(BrowserUsers));
+            })
+            .with_auth(|auth, _| {
+                auth.session::<BrowserUsers>();
+            })
+            .with_routing(|routing, _| {
+                routing.web(browser_routes);
+            })
+            .with_middleware(|config, _| middleware(config))
+            .try_create()
+            .unwrap();
+
+        app.get("/").await.assert_redirect_to("/signin");
+        let page = app.get("/signin").await;
+        page.assert_ok();
+        let html = page.text();
+        let token = html
+            .split_once("name=\"_token\" value=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(token, _)| token)
+            .expect("the sign-in form renders a session token");
+
+        app.post("/signin")
+            .with_cookies_from(&page)
+            .header("sec-fetch-site", "cross-site")
+            .form(json!({ "username": "", "password": "test" }))
+            .await
+            .assert_header("x-csrf-error", "token-mismatch");
+
+        app.post("/signin")
+            .with_cookies_from(&page)
+            .header("sec-fetch-site", "cross-site")
+            .form(json!({ "_token": token, "username": "", "password": "test" }))
+            .await
+            .assert_ok()
+            .assert_see("Enter your username.");
     }
 }

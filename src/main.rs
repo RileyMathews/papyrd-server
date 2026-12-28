@@ -2,7 +2,8 @@ use std::{env, net::SocketAddr, process::ExitCode};
 
 use laravel::config::{cors::Allowed, filesystems::LocalDisk};
 use papyrd::{
-    config::{Config, ConfigError, storage_root_from_env},
+    auth::BrowserUsers,
+    config::{Config, ConfigError, configure_browser_sessions, storage_root_from_env},
     migration, state, web,
 };
 
@@ -29,14 +30,20 @@ fn main() -> laravel::Result<ExitCode> {
             config.cors.methods =
                 Allowed::only(["GET", "POST", "OPTIONS", "HEAD", "PUT", "PATCH", "DELETE"]);
         })
+        .with_config(configure_browser_sessions)
         .with_services(|services| {
+            services.singleton(async |_| Ok(BrowserUsers));
             services.singleton(async |_| Ok(state::AppState::new(Config::from_env()?)?));
         })
         .with_commands(|commands, _| {
             commands.add::<commands::reset_password>();
         })
+        .with_auth(|auth, _| {
+            auth.session::<BrowserUsers>();
+        })
         .with_routing(|routing, _| {
-            routing.routes(web::laravel_routes);
+            routing.web(web::browser_routes);
+            routing.routes(web::protocol_routes);
         })
         .with_middleware(|middleware, _| web::middleware(middleware))
         .with_views(|views, _| {

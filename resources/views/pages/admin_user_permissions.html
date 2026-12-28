@@ -19,6 +19,7 @@
   {% endif %}
 
   <form method="post" action="/admin/users/{{ user_id }}/permissions">
+    {{ csrf_field() }}
     <fieldset>
       <legend>Permissions</legend>
       {% for permission in permission_options %}

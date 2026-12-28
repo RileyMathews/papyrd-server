@@ -13,6 +13,7 @@
   {% endif %}
 
   <form method="post" action="/signin">
+    {{ csrf_field() }}
     <label>
       Username
       <input

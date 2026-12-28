@@ -3,9 +3,6 @@ use std::{
     sync::Arc,
 };
 
-use axum::extract::FromRef;
-use axum_extra::extract::cookie::Key;
-
 use crate::config::Config;
 
 #[derive(Clone)]
@@ -29,14 +26,6 @@ impl AppState {
         })
     }
 
-    pub fn session_key(&self) -> Key {
-        self.inner.config.session_key.clone()
-    }
-
-    pub fn session_cookie_secure(&self) -> bool {
-        self.inner.config.session_cookie_secure
-    }
-
     pub fn disable_signup_after_first_user(&self) -> bool {
         self.inner.config.disable_signup_after_first_user
     }
@@ -51,11 +40,5 @@ impl AppState {
 
     pub fn media_root_path_buf(&self) -> PathBuf {
         self.inner.media_root.clone()
-    }
-}
-
-impl FromRef<AppState> for Key {
-    fn from_ref(input: &AppState) -> Self {
-        input.session_key()
     }
 }

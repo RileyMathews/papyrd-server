@@ -1,5 +1,6 @@
 use axum::{Form, extract::Query, http::StatusCode, response::Redirect};
 use laravel::{
+    auth::Auth,
     container::Inject,
     db::{self, col, values},
     http::{IntoResponse, Response},
@@ -9,7 +10,7 @@ use laravel::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    auth::{self, SessionJar},
+    auth,
     domain::user::User,
     permissions::Permission,
     repositories::{signup_invites, user_permissions},
@@ -39,9 +40,9 @@ struct SignupAvailability {
 pub async fn signup_form(
     state: Inject<AppState>,
     Query(query): Query<SignupQuery>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
 ) -> laravel::Result<Response> {
-    if auth::current_user(&jar).await?.is_some() {
+    if auth.user().await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
@@ -69,10 +70,10 @@ pub async fn signup_form(
 
 pub async fn signup(
     state: Inject<AppState>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
     Form(form): Form<AuthForm>,
 ) -> laravel::Result<Response> {
-    if auth::current_user(&jar).await?.is_some() {
+    if auth.user().await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
@@ -216,26 +217,19 @@ pub async fn signup(
         }
         Err(error) => return Err(error),
     };
-    let jar = auth::sign_in_jar(jar, &created, state.session_cookie_secure());
-
-    Ok(Response::from_http(
-        axum::response::IntoResponse::into_response((jar, Redirect::to("/"))),
-    ))
+    auth.login(&created).await?;
+    Ok(Redirect::to("/").into_response())
 }
 
-pub async fn signin_form(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
-    if auth::current_user(&jar).await?.is_some() {
+pub async fn signin_form(auth: Auth<User>) -> laravel::Result<Response> {
+    if auth.user().await?.is_some() {
         return Ok(Redirect::to("/").into_response());
     }
 
     Ok(view("pages.signin", data! { username => "", error => () }).into_response())
 }
 
-pub async fn signin(
-    state: Inject<AppState>,
-    SessionJar(jar): SessionJar,
-    Form(form): Form<AuthForm>,
-) -> laravel::Result<Response> {
+pub async fn signin(auth: Auth<User>, Form(form): Form<AuthForm>) -> laravel::Result<Response> {
     let username = form.username.trim();
     let password = form.password.trim();
     let Some(normalized_username) = auth::normalize_username(username) else {
@@ -262,18 +256,13 @@ pub async fn signin(
         .into_response());
     };
 
-    let jar = auth::sign_in_jar(jar, &user, state.session_cookie_secure());
-    Ok(Response::from_http(
-        axum::response::IntoResponse::into_response((jar, Redirect::to("/"))),
-    ))
+    auth.login(&user).await?;
+    Ok(Redirect::to("/").into_response())
 }
 
-pub async fn signout(state: Inject<AppState>, SessionJar(jar): SessionJar) -> Response {
-    let jar = auth::sign_out_jar(jar, state.session_cookie_secure());
-    Response::from_http(axum::response::IntoResponse::into_response((
-        jar,
-        Redirect::to("/signin"),
-    )))
+pub async fn signout(auth: Auth<User>) -> laravel::Result<Response> {
+    auth.logout_current_device().await?;
+    Ok(Redirect::to("/signin").into_response())
 }
 
 async fn signup_availability(
