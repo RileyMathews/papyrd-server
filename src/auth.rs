@@ -2,9 +2,8 @@ use argon2::{
     Argon2,
     password_hash::{PasswordVerifier, phc::PasswordHash},
 };
-use axum::http::HeaderValue;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use laravel::{ErrorContext, auth::UserProvider, hash};
+use laravel::{ErrorContext, auth::UserProvider, hash, http::HeaderValue};
 use uuid::Uuid;
 
 use crate::models::user::User;

@@ -4,17 +4,17 @@
 
 <!-- ── Toolbar ── -->
 <nav class="detail-toolbar">
-  <a href="/books" class="detail-back">← Back to books</a>
+  <a href="{{ route("books::index") }}" class="detail-back">← Back to books</a>
 
   <div class="detail-actions">
     {% if has_epub %}
-    <a href="/books/{{ id }}/download" role="button"
+    <a href="{{ route("downloads::show", id) }}" role="button"
       >Download EPUB</a
     >
     {% endif %} {% if nav.can_delete_publications %}
     <form
       method="post"
-      action="/books/{{ id }}"
+      action="{{ route("books::destroy", id) }}"
       class="detail-delete-form"
       id="delete-form"
     >
@@ -33,7 +33,7 @@
   <div class="book-detail-cover">
     {% if has_cover %}
     <img
-      src="/books/{{ id }}/cover"
+      src="{{ route("covers::show", id) }}"
       alt="Cover for {{ title }}"
     />
     {% else %}
@@ -50,7 +50,7 @@
       <dt>Contributors</dt>
       <dd>
         {% for contributor in contributors %}
-        <a href="{{ contributor.href }}">{{ contributor.name }}</a>{{ contributor.role_suffix }}{% if not loop.last %}, {% endif %}
+        <a href="{{ route("handlers::authors::show", contributor.key) }}">{{ contributor.name }}</a>{{ contributor.role_suffix }}{% if not loop.last %}, {% endif %}
         {% else %}
         No contributors listed
         {% endfor %}
@@ -81,7 +81,7 @@
         value="{{ sync_status.percentage_value }}"
       ></progress>
       <p>
-        <small>Last synced {{ sync_status.updated_at }} from {{ sync_status.device }}</small>
+        <small>Last synced {{ sync_status.updated_at|date("%Y-%m-%d %H:%M UTC") }} from {{ sync_status.device }}</small>
       </p>
       {% endif %}
     </article>

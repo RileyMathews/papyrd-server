@@ -58,7 +58,8 @@ async fn login_form_posts_with_the_browser_session_token() {
     let app = browser_app().try_create().unwrap();
     app.get("/").await.assert_redirect_to("/login");
     let page = app.get("/login").await;
-    page.assert_ok().assert_see("action=\"/login\"");
+    page.assert_ok()
+        .assert_see("action=\"http://localhost/login\"");
     let html = page.text();
     let token = csrf_token(&html);
 
@@ -139,7 +140,8 @@ fn browser_app() -> ApplicationBuilder {
             services.singleton(async |_| Ok(BrowserUsers));
         })
         .with_auth(|auth, _| {
-            auth.session::<BrowserUsers>();
+            auth.discover(env!("CARGO_CRATE_NAME"))
+                .session::<BrowserUsers>();
         })
         .with_routing(|routing, _| {
             routing.web(web::routes);

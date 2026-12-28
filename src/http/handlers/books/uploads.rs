@@ -1,11 +1,4 @@
-use axum::{body::Bytes, extract::Multipart, response::Redirect};
-use laravel::{
-    ErrorContext,
-    auth::Auth,
-    container::Inject,
-    http::{IntoResponse, Response},
-    view::{data, view},
-};
+use laravel::{http::UploadedFile, prelude::*, view::View};
 use serde::Serialize;
 
 use crate::{
@@ -18,7 +11,16 @@ use crate::{
 
 use super::NavView;
 
-#[derive(Serialize)]
+#[laravel::input]
+#[validate(authenticated)]
+pub struct UploadForm {
+    #[serde(default)]
+    files: Vec<UploadedFile>,
+    epubs: Option<UploadedFile>,
+    epub: Option<UploadedFile>,
+}
+
+#[derive(Default, Serialize)]
 struct UploadSummary {
     uploaded_count: usize,
     duplicate_count: usize,
@@ -29,141 +31,100 @@ struct UploadSummary {
 struct UploadResult {
     filename: String,
     title: Option<String>,
-    status_label: &'static str,
-    status_class: &'static str,
+    status: UploadStatus,
     message: String,
 }
 
-pub async fn create(auth: Auth<User>) -> laravel::Result<Response> {
-    let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/login").into_response());
-    };
-    let permissions = user_permissions::permission_set_for_user(user.id).await?;
-    permissions.require(Permission::PublicationUpload)?;
-    let nav = NavView::from_permissions(&permissions);
+#[derive(Serialize)]
+enum UploadStatus {
+    Uploaded,
+    Duplicate,
+    Failed,
+}
 
-    Ok(view(
-        "pages.upload",
-        data! {
-            error => (),
-            summary => (),
-            results => Vec::<UploadResult>::new(),
-            nav,
-            active_nav => "upload",
-        },
-    )
-    .into_response())
+pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<View> {
+    let nav = upload_nav(&user).await?;
+    Ok(upload_page(nav, Vec::new(), false))
 }
 
 pub async fn store(
+    Authenticated(user): Authenticated<User>,
     state: Inject<AppState>,
-    auth: Auth<User>,
-    mut multipart: Multipart,
-) -> laravel::Result<Response> {
-    let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/login").into_response());
-    };
-    let permissions = user_permissions::permission_set_for_user(user.id).await?;
-    permissions.require(Permission::PublicationUpload)?;
-    let nav = NavView::from_permissions(&permissions);
-
+    request: Request,
+) -> laravel::Result<View> {
+    let nav = upload_nav(&user).await?;
+    let form: UploadForm = request.validate().await?;
     let mut results = Vec::new();
-
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .context("failed to read multipart field")?
-    {
-        if !matches!(field.name(), Some("epubs") | Some("epub")) {
+    for file in form.files.into_iter().chain(form.epubs).chain(form.epub) {
+        if file.client_name().trim().is_empty() && file.size() == 0 {
             continue;
         }
-
-        let original_filename = field.file_name().map(str::to_owned);
-        let has_filename = original_filename
-            .as_deref()
-            .is_some_and(|filename| !filename.trim().is_empty());
-        let display_filename = original_filename
-            .as_deref()
-            .filter(|_| has_filename)
-            .unwrap_or("Unnamed EPUB")
-            .to_owned();
-        let bytes = field
-            .bytes()
-            .await
-            .context("failed to read multipart body")?;
-
-        if !has_filename && bytes.is_empty() {
-            continue;
-        }
-
-        results.push(
-            upload_result_for_file(&state, display_filename, original_filename, bytes).await?,
-        );
+        results.push(upload_result_for_file(&state, file).await?);
     }
 
-    let error = results
-        .is_empty()
-        .then_some("Choose one or more EPUB files to upload.");
-    let summary = (!results.is_empty()).then(|| UploadSummary {
-        uploaded_count: results
-            .iter()
-            .filter(|result| result.status_class == "success")
-            .count(),
-        duplicate_count: results
-            .iter()
-            .filter(|result| result.status_class == "duplicate")
-            .count(),
-        failed_count: results
-            .iter()
-            .filter(|result| result.status_class == "error")
-            .count(),
-    });
+    Ok(upload_page(nav, results, true))
+}
 
-    Ok(view(
+async fn upload_nav(user: &User) -> laravel::Result<NavView> {
+    let permissions = user_permissions::permission_set_for_user(user.id).await?;
+    permissions.require(Permission::PublicationUpload)?;
+    Ok(NavView::from_permissions(&permissions))
+}
+
+fn upload_page(nav: NavView, results: Vec<UploadResult>, submitted: bool) -> View {
+    let mut summary = UploadSummary::default();
+    for result in &results {
+        match result.status {
+            UploadStatus::Uploaded => summary.uploaded_count += 1,
+            UploadStatus::Duplicate => summary.duplicate_count += 1,
+            UploadStatus::Failed => summary.failed_count += 1,
+        }
+    }
+
+    view(
         "pages.upload",
-        data! { error, summary, results, nav, active_nav => "upload" },
+        data! { submitted, summary, results, nav, active_nav => "upload" },
     )
-    .into_response())
 }
 
 async fn upload_result_for_file(
     state: &AppState,
-    filename: String,
-    original_filename: Option<String>,
-    bytes: Bytes,
+    file: UploadedFile,
 ) -> laravel::Result<UploadResult> {
-    if bytes.is_empty() {
-        return Ok(UploadResult {
-            filename,
-            title: None,
-            status_label: "Failed",
-            status_class: "error",
-            message: "The uploaded file was empty.".to_owned(),
-        });
-    }
+    let original_filename = file.client_name().to_owned();
+    let filename = if original_filename.trim().is_empty() {
+        "Unnamed EPUB".to_owned()
+    } else {
+        original_filename.clone()
+    };
+    let (title, status, message) = if file.size() == 0 {
+        (
+            None,
+            UploadStatus::Failed,
+            "The uploaded file was empty.".to_owned(),
+        )
+    } else {
+        let bytes = file.bytes().await?;
+        match ingest::ingest_epub(state, Some(original_filename), &bytes).await {
+            Ok(ingested) => (
+                Some(ingested.title),
+                UploadStatus::Uploaded,
+                "Added to the catalog.".to_owned(),
+            ),
+            Err(IngestError::Duplicate) => (
+                None,
+                UploadStatus::Duplicate,
+                "Matches an existing book and was not uploaded again.".to_owned(),
+            ),
+            Err(IngestError::Invalid(message)) => (None, UploadStatus::Failed, message),
+            Err(IngestError::App(error)) => return Err(error),
+        }
+    };
 
-    match ingest::ingest_epub(state, original_filename, &bytes).await {
-        Ok(ingested) => Ok(UploadResult {
-            filename,
-            title: Some(ingested.title),
-            status_label: "Uploaded",
-            status_class: "success",
-            message: "Added to the catalog.".to_owned(),
-        }),
-        Err(IngestError::Duplicate) => Ok(UploadResult {
-            filename,
-            title: None,
-            status_label: "Duplicate",
-            status_class: "duplicate",
-            message: "Matches an existing book and was not uploaded again.".to_owned(),
-        }),
-        Err(IngestError::Invalid(message)) => Ok(UploadResult {
-            filename,
-            title: None,
-            status_label: "Failed",
-            status_class: "error",
-            message,
-        }),
-        Err(IngestError::App(error)) => Err(error),
-    }
+    Ok(UploadResult {
+        filename,
+        title,
+        status,
+        message,
+    })
 }

@@ -14,21 +14,21 @@
       <nav>
         <ul>
           <li>
-            <a href="/" class="brand-link contrast">Papyrd</a>
+            <a href="{{ route("books::home") }}" class="brand-link contrast">Papyrd</a>
           </li>
         </ul>
         <ul>
           {% if nav is defined %}
           {% include "partials.app_nav" %}
           {% else %}
-          <li><a href="/login" class="nav-link contrast">Sign in</a></li>
-          <li><a href="/register" class="nav-link contrast">Sign up</a></li>
+          <li><a href="{{ route("sessions::create") }}" class="nav-link contrast">Sign in</a></li>
+          <li><a href="{{ route("registrations::create") }}" class="nav-link contrast">Sign up</a></li>
           {% endif %}
         </ul>
       </nav>
     </header>
 
-    <form id="signout-form" method="post" action="/logout" hidden>
+    <form id="signout-form" method="post" action="{{ route("sessions::destroy") }}" hidden>
       {{ csrf_field() }}
     </form>
     <main class="container">{% block content %}{% endblock %}</main>

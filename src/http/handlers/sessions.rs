@@ -1,60 +1,65 @@
-use axum::{Form, response::Redirect};
 use laravel::{
     auth::Auth,
-    http::{IntoResponse, Response},
-    view::{data, view},
+    prelude::*,
+    validation::{InvalidInput, ValidationError},
 };
-use serde::Deserialize;
 
 use crate::{auth, models::user::User};
 
-#[derive(Deserialize)]
+use super::books;
+
+#[laravel::input]
+#[validate(anyone, form = "login")]
 pub struct LoginForm {
+    #[validate(required.message("Enter your username."))]
     username: String,
+    // Existing Argon2 accounts may still have passwords longer than bcrypt accepts.
+    #[validate(required.message("Enter your password."))]
     password: String,
 }
 
 #[laravel::auth::page(login)]
 pub async fn create(auth: Auth<User>) -> laravel::Result<Response> {
     if auth.user().await?.is_some() {
-        return Ok(Redirect::to("/").into_response());
+        return Ok(redirect!(books::home).status(303).into_response());
     }
 
-    Ok(view("pages.signin", data! { username => "", error => () }).into_response())
+    Ok(view("pages.signin", ()).into_response())
 }
 
-pub async fn store(auth: Auth<User>, Form(form): Form<LoginForm>) -> laravel::Result<Response> {
-    let username = form.username.trim();
-    let password = form.password.trim();
-    let Some(normalized_username) = auth::normalize_username(username) else {
-        return Ok(view(
-            "pages.signin",
-            data! { username, error => "Enter your username." },
-        )
-        .into_response());
+pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
+    let form = match request.validate::<LoginForm>().await {
+        Ok(form) => form,
+        Err(ValidationError::Invalid(errors)) => return Ok(signin_error(&request, errors)),
+        Err(ValidationError::Failed(error)) => return Err(error),
     };
 
+    let Some(normalized_username) = auth::normalize_username(&form.username) else {
+        let errors = InvalidInput::new().with("username", "Enter your username.");
+        return Ok(signin_error(&request, errors));
+    };
+    let password = form.password.trim();
     if password.is_empty() {
-        return Ok(view(
-            "pages.signin",
-            data! { username, error => "Enter your password." },
-        )
-        .into_response());
+        let errors = InvalidInput::new().with("password", "Enter your password.");
+        return Ok(signin_error(&request, errors));
     }
-
     let Some(user) = auth::password_auth_user(&normalized_username, password).await? else {
-        return Ok(view(
-            "pages.signin",
-            data! { username, error => "Invalid username or password." },
-        )
-        .into_response());
+        let errors = InvalidInput::new().with("username", "Invalid username or password.");
+        return Ok(signin_error(&request, errors));
     };
 
     auth.login(&user).await?;
-    Ok(Redirect::to("/").into_response())
+    Ok(redirect!(books::home).status(303).into_response())
 }
 
 pub async fn destroy(auth: Auth<User>) -> laravel::Result<Redirect> {
     auth.logout_current_device().await?;
-    Ok(Redirect::to("/login"))
+    Ok(redirect!(create).status(303))
+}
+
+fn signin_error(request: &Request, errors: InvalidInput) -> Response {
+    view("pages.signin", ())
+        .with_errors(errors.for_form("login"))
+        .with_input(request)
+        .into_response()
 }

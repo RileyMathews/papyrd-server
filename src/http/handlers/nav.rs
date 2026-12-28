@@ -1,4 +1,8 @@
-use crate::permissions::{Permission, PermissionSet};
+use crate::{
+    models::user::User,
+    permissions::{Permission, PermissionSet},
+    repositories::user_permissions,
+};
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct NavView {
@@ -9,6 +13,11 @@ pub struct NavView {
 }
 
 impl NavView {
+    pub async fn for_user(user: &User) -> laravel::Result<Self> {
+        let permissions = user_permissions::permission_set_for_user(user.id).await?;
+        Ok(Self::from_permissions(&permissions))
+    }
+
     pub fn from_permissions(permissions: &PermissionSet) -> Self {
         Self {
             can_edit_permissions: permissions.contains(Permission::UserPermissionsEdit),

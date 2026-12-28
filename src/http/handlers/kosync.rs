@@ -1,10 +1,9 @@
-use axum::{Json as AxumJson, extract::Path};
 use laravel::{
-    db::{self, col, excluded, values},
-    http::{HeaderMap, IntoResponse, Json, Response, StatusCode, header},
-    time::Timestamp,
+    http::{HeaderMap, header},
+    prelude::*,
+    validation::{Validate, ValidationError},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{auth, domain::reading_progress::ReadingProgress, models::user::User};
 
@@ -17,13 +16,14 @@ const ERROR_INVALID_FIELDS: u16 = 2003;
 const ERROR_DOCUMENT_FIELD_MISSING: u16 = 2004;
 const ERROR_USER_REGISTRATION_DISABLED: u16 = 2005;
 
-#[derive(Deserialize)]
+#[laravel::input]
+#[validate(anyone)]
 pub struct UpdateProgressRequest {
     document: String,
     progress: String,
+    #[validate(min_value(0), max_value(1))]
     percentage: f64,
     device: String,
-    #[serde(default)]
     device_id: Option<String>,
 }
 
@@ -95,75 +95,44 @@ pub mod authorizations {
 pub mod progress {
     use super::*;
 
-    pub async fn update(
-        headers: HeaderMap,
-        AxumJson(request): AxumJson<UpdateProgressRequest>,
-    ) -> laravel::Result<Response> {
+    pub async fn update(headers: HeaderMap, request: Request) -> laravel::Result<Response> {
         let Some(user) = require_kosync_user(&headers).await? else {
             return Ok(kosync_unauthorized_response());
         };
 
-        if !valid_document(&request.document) {
-            return Ok(kosync_json_response(
-                StatusCode::FORBIDDEN,
-                ErrorResponse {
-                    code: ERROR_DOCUMENT_FIELD_MISSING,
-                    message: "Field 'document' not provided.",
-                },
-            ));
+        if !request.header(header::CONTENT_TYPE).is_some_and(is_json) {
+            return Ok(invalid_fields(StatusCode::UNSUPPORTED_MEDIA_TYPE));
         }
 
-        if !valid_progress_update(&request) {
-            return Ok(kosync_json_response(
-                StatusCode::FORBIDDEN,
-                ErrorResponse {
-                    code: ERROR_INVALID_FIELDS,
-                    message: "Invalid request",
-                },
-            ));
+        let input = match request.json::<UpdateProgressRequest>() {
+            Ok(input) => input,
+            Err(error) => return Ok(invalid_fields(error.status())),
+        };
+        if input.document.trim().is_empty() {
+            return Ok(document_missing());
         }
-
-        let device_id = request
-            .device_id
-            .as_deref()
-            .filter(|value| !value.trim().is_empty());
-        let updated_at = db::transaction(async |_| {
-            let progress = db::table("reading_progress");
-            progress
-                .upsert(
-                    values! {
-                        user_id: user.id,
-                        document: &request.document,
-                        progress: &request.progress,
-                        percentage: request.percentage,
-                        device: &request.device,
-                        device_id: device_id,
-                    },
-                    ["user_id", "document"],
-                    values! {
-                        progress: excluded("progress"),
-                        percentage: excluded("percentage"),
-                        device: excluded("device"),
-                        device_id: excluded("device_id"),
-                        updated_at: db::raw!("CURRENT_TIMESTAMP"),
-                    },
-                )
-                .await?;
-
-            progress
-                .filter(col("user_id").eq(user.id) & col("document").eq(&request.document))
-                .value::<Timestamp>("updated_at")
-                .await?
-                .ok_or_else(|| {
-                    laravel::Error::msg("Reading progress timestamp missing after upsert")
-                })
-        })
+        if input.progress.is_empty() || input.device.trim().is_empty() {
+            return Ok(invalid_fields(StatusCode::FORBIDDEN));
+        }
+        match input.validate().await {
+            Ok(()) => {}
+            Err(ValidationError::Invalid(_)) => return Ok(invalid_fields(StatusCode::FORBIDDEN)),
+            Err(ValidationError::Failed(error)) => return Err(error),
+        }
+        let updated_at = ReadingProgress::save(
+            user.id,
+            &input.document,
+            &input.progress,
+            input.percentage,
+            &input.device,
+            input.device_id.as_deref(),
+        )
         .await?;
 
         Ok(kosync_json_response(
             StatusCode::OK,
             UpdateProgressResponse {
-                document: &request.document,
+                document: &input.document,
                 timestamp: updated_at.as_second(),
             },
         ))
@@ -171,34 +140,17 @@ pub mod progress {
 
     pub async fn show(
         headers: HeaderMap,
-        Path(document): Path<String>,
+        Params(document): Params<String>,
     ) -> laravel::Result<Response> {
         let Some(user) = require_kosync_user(&headers).await? else {
             return Ok(kosync_unauthorized_response());
         };
 
-        if !valid_document(&document) {
-            return Ok(kosync_json_response(
-                StatusCode::FORBIDDEN,
-                ErrorResponse {
-                    code: ERROR_DOCUMENT_FIELD_MISSING,
-                    message: "Field 'document' not provided.",
-                },
-            ));
+        if document.trim().is_empty() {
+            return Ok(document_missing());
         }
 
-        let Some(progress) = db::table("reading_progress")
-            .select([
-                "progress",
-                "percentage",
-                "device",
-                "device_id",
-                "updated_at",
-            ])
-            .filter(col("user_id").eq(user.id) & col("document").eq(&document))
-            .first::<ReadingProgress>()
-            .await?
-        else {
+        let Some(progress) = ReadingProgress::find(user.id, &document).await? else {
             return Ok(kosync_json_response(StatusCode::OK, EmptyResponse {}));
         };
 
@@ -232,15 +184,32 @@ async fn require_kosync_user(headers: &HeaderMap) -> laravel::Result<Option<User
     .await
 }
 
-fn valid_document(document: &str) -> bool {
-    !document.trim().is_empty()
+fn is_json(content_type: &str) -> bool {
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    media_type
+        .to_ascii_lowercase()
+        .strip_prefix("application/")
+        .is_some_and(|subtype| subtype == "json" || subtype.ends_with("+json"))
 }
 
-fn valid_progress_update(request: &UpdateProgressRequest) -> bool {
-    !request.progress.is_empty()
-        && !request.device.trim().is_empty()
-        && request.percentage.is_finite()
-        && (0.0..=1.0).contains(&request.percentage)
+fn document_missing() -> Response {
+    kosync_json_response(
+        StatusCode::FORBIDDEN,
+        ErrorResponse {
+            code: ERROR_DOCUMENT_FIELD_MISSING,
+            message: "Field 'document' not provided.",
+        },
+    )
+}
+
+fn invalid_fields(status: StatusCode) -> Response {
+    kosync_json_response(
+        status,
+        ErrorResponse {
+            code: ERROR_INVALID_FIELDS,
+            message: "Invalid request",
+        },
+    )
 }
 
 fn kosync_unauthorized_response() -> Response {

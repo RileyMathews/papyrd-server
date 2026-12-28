@@ -124,9 +124,8 @@ pub async fn list_publications() -> laravel::Result<Vec<PublicationSummary>> {
         .left_join("contributors as c", col("c.id").eq(col("pc.contributor_id")))
         .left_join("assets as cover", col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"))
         .select((
-            "p.id", "p.source_identifier", "p.title",
-            col("cover.storage_path").max().alias("cover_image_path"),
-            db::raw!("coalesce(string_agg(c.name, ', ' order by pc.position nulls last, c.name), 'No contributors listed')").alias("contributors"),
+            "p.id", "p.title",
+            db::raw!("count(cover.storage_path) > 0").alias("has_cover"),
             db::raw!("to_json(array_remove(array_agg(c.name order by pc.position nulls last, c.name), null))").alias("contributor_names"),
         ))
         .group_by(["p.id"])
@@ -140,17 +139,33 @@ pub async fn list_publications_by_author(
     author_key: &str,
 ) -> laravel::Result<Vec<PublicationSummary>> {
     db::table("publications as p")
-        .join("publication_contributors as pc_author", col("pc_author.publication_id").eq(col("p.id")) & col("pc_author.role").eq("author"))
-        .join("contributors as c_author", col("c_author.id").eq(col("pc_author.contributor_id")))
-        .left_join("publication_contributors as pc_all", col("pc_all.publication_id").eq(col("p.id")))
-        .left_join("contributors as c_all", col("c_all.id").eq(col("pc_all.contributor_id")))
-        .left_join("assets as cover", col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"))
+        .join(
+            "publication_contributors as pc_author",
+            col("pc_author.publication_id").eq(col("p.id")) & col("pc_author.role").eq("author"),
+        )
+        .join(
+            "contributors as c_author",
+            col("c_author.id").eq(col("pc_author.contributor_id")),
+        )
+        .left_join(
+            "publication_contributors as pc_all",
+            col("pc_all.publication_id").eq(col("p.id")),
+        )
+        .left_join(
+            "contributors as c_all",
+            col("c_all.id").eq(col("pc_all.contributor_id")),
+        )
+        .left_join(
+            "assets as cover",
+            col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"),
+        )
         .filter(db::raw!("lower(c_author.name) = {author_key}"))
         .select((
-            "p.id", "p.source_identifier", "p.title",
-            col("cover.storage_path").max().alias("cover_image_path"),
-            db::raw!("coalesce(string_agg(distinct c_all.name, ', ' order by c_all.name), 'No contributors listed')").alias("contributors"),
-            db::raw!("to_json(array_remove(array_agg(distinct c_all.name), null))").alias("contributor_names"),
+            "p.id",
+            "p.title",
+            db::raw!("count(cover.storage_path) > 0").alias("has_cover"),
+            db::raw!("to_json(array_remove(array_agg(distinct c_all.name), null))")
+                .alias("contributor_names"),
         ))
         .group_by(["p.id"])
         .order_by(db::raw!("lower(coalesce(p.sort_title, p.title))").asc())

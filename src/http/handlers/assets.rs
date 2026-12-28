@@ -1,9 +1,8 @@
-use axum::extract::Path;
 use laravel::{
-    OrAbort,
     auth::Auth,
     db,
-    http::{HeaderMap, IntoResponse, Redirect, Response, StatusCode, header},
+    http::{HeaderMap, header},
+    prelude::*,
     storage,
 };
 use uuid::Uuid;
@@ -17,13 +16,13 @@ pub mod downloads {
     use super::*;
 
     pub async fn show(
-        Path(publication_id): Path<Uuid>,
+        Params(publication_id): Params<Uuid>,
         headers: HeaderMap,
         auth: Auth<User>,
     ) -> laravel::Result<Response> {
         let Some(_user) = authenticated_user(&auth, &headers).await? else {
-            return Ok(Redirect::to("/login")
-                .status(StatusCode::SEE_OTHER)
+            return Ok(redirect!(super::super::sessions::create)
+                .status(303)
                 .into_response());
         };
 
@@ -53,13 +52,13 @@ pub mod covers {
     use super::*;
 
     pub async fn show(
-        Path(publication_id): Path<Uuid>,
+        Params(publication_id): Params<Uuid>,
         headers: HeaderMap,
         auth: Auth<User>,
     ) -> laravel::Result<Response> {
         let Some(_user) = authenticated_user(&auth, &headers).await? else {
-            return Ok(Redirect::to("/login")
-                .status(StatusCode::SEE_OTHER)
+            return Ok(redirect!(super::super::sessions::create)
+                .status(303)
                 .into_response());
         };
 

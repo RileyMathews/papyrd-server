@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use laravel::db::{self, Json, Row};
+use serde::Serialize;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,24 +62,22 @@ impl Contributor {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ContributorLink {
     pub name: String,
     pub key: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PublicationSummary {
     pub id: Uuid,
-    pub source_identifier: String,
     pub title: String,
-    pub contributors: String,
-    pub contributor_links: Vec<ContributorLink>,
-    pub cover_image_path: Option<String>,
+    pub contributors: Vec<ContributorLink>,
+    pub has_cover: bool,
     pub title_initial: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AuthorSummary {
     pub key: String,
     pub name: String,
@@ -146,11 +145,9 @@ impl db::FromRow for PublicationSummary {
         let Json(names): Json<Vec<String>> = row.try_get("contributor_names")?;
         Ok(Self {
             id: row.try_get("id")?,
-            source_identifier: row.try_get("source_identifier")?,
             title_initial: title_initial(&title),
             title,
-            contributors: row.try_get("contributors")?,
-            contributor_links: names
+            contributors: names
                 .into_iter()
                 .filter(|name| !name.is_empty())
                 .map(|name| ContributorLink {
@@ -158,7 +155,7 @@ impl db::FromRow for PublicationSummary {
                     name,
                 })
                 .collect(),
-            cover_image_path: row.try_get("cover_image_path")?,
+            has_cover: row.try_get("has_cover")?,
         })
     }
 }

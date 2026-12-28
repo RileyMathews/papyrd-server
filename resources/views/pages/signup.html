@@ -41,7 +41,7 @@
   <article class="pico-background-red-150 pico-color-red-650">{{ error }}</article>
   {% endif %}
   {% if not availability.signup_closed %}
-  <form method="post" action="/register">
+  <form method="post" action="{{ route("handlers::registrations::store") }}">
     {{ csrf_field() }}
     {% if invite_key %}
     <input type="hidden" name="invite" value="{{ invite_key }}" />
@@ -71,7 +71,7 @@
 
   <p>
     Already have an account?
-    <a href="/login">Sign in</a>
+    <a href="{{ route("sessions::create") }}">Sign in</a>
   </p>
 </article>
 {% endblock %}
