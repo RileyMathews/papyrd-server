@@ -2,30 +2,34 @@ use argon2::{
     Argon2,
     password_hash::{PasswordVerifier, phc::PasswordHash},
 };
-use axum::{
-    extract::FromRequestParts,
-    http::{HeaderValue, request::Parts},
-};
-use axum_extra::extract::cookie::{Cookie, PrivateCookieJar, SameSite};
+use axum::http::HeaderValue;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use laravel::{ErrorContext, hash};
+use laravel::{ErrorContext, auth::UserProvider, hash};
 use uuid::Uuid;
 
-use crate::{domain::user::User, state::AppState};
+use crate::domain::user::User;
 
-const SESSION_COOKIE_NAME: &str = "papyrd_session";
+pub struct BrowserUsers;
 
-pub struct SessionJar(pub PrivateCookieJar);
+impl UserProvider for BrowserUsers {
+    type User = User;
 
-impl<S: Send + Sync> FromRequestParts<S> for SessionJar {
-    type Rejection = laravel::Error;
+    async fn find(&self, id: &Uuid) -> laravel::Result<Option<User>> {
+        User::find(*id).await
+    }
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> laravel::Result<Self> {
-        let app = laravel::container::Inject::<AppState>::from_request_parts(parts, state).await?;
-        Ok(Self(PrivateCookieJar::from_headers(
-            &parts.headers,
-            app.session_key(),
-        )))
+    async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> {
+        Err(laravel::Error::msg(
+            "Use Papyrd's credential verification to sign in.",
+        ))
+    }
+
+    async fn update_password(&self, _: &User, _: &hash::PasswordHash) -> laravel::Result<()> {
+        Err(laravel::Error::msg("Use Papyrd's password reset command."))
+    }
+
+    async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> {
+        Err(laravel::Error::msg("Persistent sign-in is not supported."))
     }
 }
 
@@ -51,8 +55,8 @@ pub fn password_validation_error(password: &str) -> Option<&'static str> {
     }
 }
 
-pub async fn hash_credentials(password: &str) -> laravel::Result<(String, String)> {
-    let password_hash = hash::make(password).await?.into_string();
+pub async fn hash_credentials(password: &str) -> laravel::Result<(hash::PasswordHash, String)> {
+    let password_hash = hash::make(password).await?;
     let userkey_hash = hash::make(kosync_userkey(password)).await?.into_string();
     Ok((password_hash, userkey_hash))
 }
@@ -80,54 +84,6 @@ pub fn kosync_userkey(password: &str) -> String {
     format!("{:x}", md5::compute(password))
 }
 
-pub fn sign_in_jar(jar: PrivateCookieJar, user: &User, secure: bool) -> PrivateCookieJar {
-    // Pre-migration cookies contain only the user ID. A reset adds a version and retires them.
-    let session = match user.session_version {
-        Some(version) => format!("{}:{version}", user.id),
-        None => user.id.to_string(),
-    };
-    jar.add(
-        Cookie::build((SESSION_COOKIE_NAME, session))
-            .path("/")
-            .http_only(true)
-            .same_site(SameSite::Strict)
-            .secure(secure),
-    )
-}
-
-pub fn sign_out_jar(jar: PrivateCookieJar, secure: bool) -> PrivateCookieJar {
-    jar.remove(
-        Cookie::build((SESSION_COOKIE_NAME, ""))
-            .path("/")
-            .http_only(true)
-            .same_site(SameSite::Strict)
-            .secure(secure),
-    )
-}
-
-pub async fn current_user(jar: &PrivateCookieJar) -> laravel::Result<Option<User>> {
-    let Some(cookie) = jar.get(SESSION_COOKIE_NAME) else {
-        return Ok(None);
-    };
-
-    let (user_id, version) = match cookie.value().split_once(':') {
-        Some((user_id, version)) => {
-            let Ok(version) = Uuid::parse_str(version) else {
-                return Ok(None);
-            };
-            (user_id, Some(version))
-        }
-        None => (cookie.value(), None),
-    };
-    let Ok(user_id) = Uuid::parse_str(user_id) else {
-        return Ok(None);
-    };
-
-    Ok(User::find(user_id)
-        .await?
-        .filter(|user| user.session_version == version))
-}
-
 pub async fn password_auth_user(
     normalized_username: &str,
     password: &str,
@@ -140,11 +96,11 @@ pub async fn password_auth_user(
         else {
             return Ok(None);
         };
-        if !verify_credential(password, &user.password_hash).await? {
+        if !verify_credential(password, user.password_hash.as_str()).await? {
             return Ok(None);
         }
         // Old accounts with passwords bcrypt can't represent keep working until an operator resets them.
-        if !user.password_hash.starts_with("$argon2")
+        if !user.password_hash.as_str().starts_with("$argon2")
             || password_validation_error(password).is_some()
         {
             return Ok(Some(user));

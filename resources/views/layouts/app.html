@@ -28,7 +28,9 @@
       </nav>
     </header>
 
-    <form id="signout-form" method="post" action="/signout" hidden></form>
+    <form id="signout-form" method="post" action="/signout" hidden>
+      {{ csrf_field() }}
+    </form>
     <main class="container">{% block content %}{% endblock %}</main>
   </body>
 </html>

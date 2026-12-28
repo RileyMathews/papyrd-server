@@ -1,21 +1,21 @@
 use axum::extract::Path;
-use axum_extra::extract::PrivateCookieJar;
 use laravel::{
     OrAbort,
+    auth::Auth,
     db::{self, col},
     http::{HeaderMap, IntoResponse, Redirect, Response, StatusCode, header},
     storage,
 };
 use uuid::Uuid;
 
-use crate::auth::{self, SessionJar};
+use crate::{auth, domain::user::User};
 
 pub async fn download_epub(
     Path(publication_id): Path<Uuid>,
     headers: HeaderMap,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
 ) -> laravel::Result<Response> {
-    let Some(_user) = authenticated_user(&jar, &headers).await? else {
+    let Some(_user) = authenticated_user(&auth, &headers).await? else {
         return Ok(Redirect::to("/signin")
             .status(StatusCode::SEE_OTHER)
             .into_response());
@@ -46,9 +46,9 @@ pub async fn download_epub(
 pub async fn cover_image(
     Path(publication_id): Path<Uuid>,
     headers: HeaderMap,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
 ) -> laravel::Result<Response> {
-    let Some(_user) = authenticated_user(&jar, &headers).await? else {
+    let Some(_user) = authenticated_user(&auth, &headers).await? else {
         return Ok(Redirect::to("/signin")
             .status(StatusCode::SEE_OTHER)
             .into_response());
@@ -120,10 +120,10 @@ fn asset_path_error(error: laravel::Error) -> laravel::Error {
 }
 
 async fn authenticated_user(
-    jar: &PrivateCookieJar,
+    auth: &Auth<User>,
     headers: &HeaderMap,
-) -> laravel::Result<Option<crate::domain::user::User>> {
-    if let Some(user) = auth::current_user(jar).await? {
+) -> laravel::Result<Option<User>> {
+    if let Some(user) = auth.user().await? {
         return Ok(Some(user));
     }
 

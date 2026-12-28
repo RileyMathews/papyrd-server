@@ -1,5 +1,6 @@
 use axum::{extract::Path, response::Redirect};
 use laravel::{
+    auth::Auth,
     container::Inject,
     db::{self, col},
     http::{IntoResponse, Response},
@@ -10,10 +11,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    auth::{self, SessionJar},
     domain::{
         publication::{PublicationDetail, PublicationSummary},
         reading_progress::ReadingProgress,
+        user::User,
     },
     handlers::nav::NavView,
     permissions::Permission,
@@ -31,8 +32,8 @@ struct SyncStatusView {
     updated_at: String,
 }
 
-pub async fn index(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
-    let Some(user) = auth::current_user(&jar).await? else {
+pub async fn index(auth: Auth<User>) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
@@ -42,11 +43,8 @@ pub async fn index(SessionJar(jar): SessionJar) -> laravel::Result<Response> {
     Ok(view("pages.books", data! { books, nav, active_nav => "books" }).into_response())
 }
 
-pub async fn show(
-    Path(publication_id): Path<Uuid>,
-    SessionJar(jar): SessionJar,
-) -> laravel::Result<Response> {
-    let Some(user) = auth::current_user(&jar).await? else {
+pub async fn show(Path(publication_id): Path<Uuid>, auth: Auth<User>) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
@@ -150,9 +148,9 @@ fn kosync_document_for_publication(publication: &PublicationDetail) -> Option<St
 pub async fn delete(
     state: Inject<AppState>,
     Path(publication_id): Path<Uuid>,
-    SessionJar(jar): SessionJar,
+    auth: Auth<User>,
 ) -> laravel::Result<Response> {
-    let Some(user) = auth::current_user(&jar).await? else {
+    let Some(user) = auth.user().await? else {
         return Ok(Redirect::to("/signin").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;

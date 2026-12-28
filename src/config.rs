@@ -1,15 +1,14 @@
 use std::{env, path::PathBuf};
 
-use axum_extra::extract::cookie::Key;
-use sha2::{Digest, Sha512};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use laravel::{config::Config as LaravelConfig, cookie::SameSite};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug)]
 pub struct Config {
     pub database_url: String,
     pub storage_root: PathBuf,
     pub ingest_root: PathBuf,
-    pub session_key: Key,
-    pub session_cookie_secure: bool,
     pub disable_signup_after_first_user: bool,
     pub invite_expiration_seconds: i64,
 }
@@ -27,11 +26,6 @@ impl Config {
         let ingest_root = env::var("PAPYRD_INGEST_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| storage_root.join("ingest"));
-        let session_secret =
-            env::var("PAPYRD_SESSION_SECRET").map_err(|_| ConfigError::MissingSessionSecret)?;
-        let session_key = Key::from(&derive_session_key(&session_secret));
-        let session_cookie_secure =
-            secure_session_cookie_from_local_dev_env(env::var(LOCAL_DEV_ENV_VAR).ok().as_deref());
         let disable_signup_after_first_user = disable_signup_after_first_user_from_env(
             env::var(DISABLE_SIGNUP_AFTER_FIRST_USER_ENV_VAR)
                 .ok()
@@ -45,8 +39,6 @@ impl Config {
             database_url,
             storage_root,
             ingest_root,
-            session_key,
-            session_cookie_secure,
             disable_signup_after_first_user,
             invite_expiration_seconds,
         })
@@ -57,8 +49,6 @@ impl Config {
 pub enum ConfigError {
     #[error("missing required DATABASE_URL environment variable")]
     MissingDatabaseUrl,
-    #[error("missing required PAPYRD_SESSION_SECRET environment variable")]
-    MissingSessionSecret,
     #[error("invalid PAPYRD_BIND_ADDRESS")]
     InvalidBindAddress(#[from] std::net::AddrParseError),
     #[error(
@@ -77,11 +67,19 @@ pub fn storage_root_from_env() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("storage"))
 }
 
-fn derive_session_key(secret: &str) -> [u8; 64] {
-    let digest = Sha512::digest(secret.as_bytes());
-    let mut key = [0_u8; 64];
-    key.copy_from_slice(&digest);
-    key
+pub fn configure_browser_sessions(config: &mut LaravelConfig, env: &laravel::config::Env) {
+    if let Some(secret) = env.get::<String>("PAPYRD_SESSION_SECRET") {
+        let digest = Sha256::digest(secret.as_bytes());
+        let key = STANDARD.encode(&digest[..config.app.cipher.key_size()]);
+        config.app.key = Some(format!("base64:{key}"));
+    }
+    config.session.cookie = "papyrd_session".into();
+    config.session.expire_on_close = true;
+    config.session.http_only = true;
+    config.session.same_site = SameSite::Strict;
+    config.session.secure = Some(secure_session_cookie_from_local_dev_env(
+        env.get::<String>(LOCAL_DEV_ENV_VAR).as_deref(),
+    ));
 }
 
 fn secure_session_cookie_from_local_dev_env(local_dev_value: Option<&str>) -> bool {
