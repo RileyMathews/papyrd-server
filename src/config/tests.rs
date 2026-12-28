@@ -34,11 +34,15 @@ fn papyrd_keeps_its_deployment_defaults() {
 }
 
 #[test]
-fn laravel_overrides_apply_alongside_legacy_deployment_settings() {
+fn deployment_settings_use_laravel_server_and_app_config() {
     let app = app()
         .with_envs([
-            ("PAPYRD_BIND_ADDRESS", "0.0.0.0:3000"),
+            ("SERVER_HOST", "0.0.0.0"),
             ("SERVER_PORT", "8080"),
+            (
+                "APP_KEY",
+                "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            ),
             ("DB_MAX_CONNECTIONS", "8"),
             ("PAPYRD_STORAGE_ROOT", "/mnt/library"),
             ("PAPYRD_INGEST_ROOT", "drop"),
@@ -52,6 +56,10 @@ fn laravel_overrides_apply_alongside_legacy_deployment_settings() {
 
     assert_eq!(config.server.host, "0.0.0.0");
     assert_eq!(config.server.port, 8080);
+    assert_eq!(
+        config.app.key.as_deref(),
+        Some("base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    );
     assert_eq!(config.database.connections["postgres"].max_connections, 8);
     assert_eq!(settings.ingest_root, Path::new("/srv/papyrd/drop"));
     assert!(!settings.disable_signup_after_first_user);
@@ -60,25 +68,12 @@ fn laravel_overrides_apply_alongside_legacy_deployment_settings() {
 }
 
 #[test]
-fn legacy_session_secret_keeps_the_same_key_and_app_key_takes_precedence() {
-    let legacy = app().with_env("PAPYRD_SESSION_SECRET", "test").create();
-    let legacy_key = "base64:n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=";
-    assert_eq!(legacy.config().app.key.as_deref(), Some(legacy_key));
-
-    let app_key = "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    let app = app()
-        .with_envs([("PAPYRD_SESSION_SECRET", "test"), ("APP_KEY", app_key)])
-        .create();
-    assert_eq!(app.config().app.key.as_deref(), Some(app_key));
-}
-
-#[test]
 fn invalid_settings_are_reported_at_startup() {
     let error = crate::app::configure()
         .replace_env(Env::from_iter([
             ("PAPYRD_INVITE_EXPIRATION_SECONDS", "0"),
             ("PAPYRD_DISABLE_SIGNUP_AFTER_FIRST_USER", "sometimes"),
-            ("PAPYRD_BIND_ADDRESS", "invalid"),
+            ("SERVER_PORT", "invalid"),
         ]))
         .try_create()
         .unwrap_err()
@@ -86,7 +81,7 @@ fn invalid_settings_are_reported_at_startup() {
 
     for variable in [
         "DATABASE_URL",
-        "PAPYRD_BIND_ADDRESS",
+        "SERVER_PORT",
         "PAPYRD_INVITE_EXPIRATION_SECONDS",
         "PAPYRD_DISABLE_SIGNUP_AFTER_FIRST_USER",
     ] {

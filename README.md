@@ -1,6 +1,3 @@
-> [!IMPORTANT]  
-> Active migration in process. If upgrading from versions older than 1.1.1 please read the upgrade section below.
-
 # Papyrd Server
 Papyrd is an eBook server that implements OPDS for eBook discovery and download as well as Kosync for reading progress sync.
 Right now it is a minimal implementation that implements basic eBook uploading and the minimal work needed for Kosync and OPDS to work.
@@ -116,28 +113,10 @@ but they cannot delete or upload books and they cannot edit other users permissi
 via the users tab in the web app.
 
 # Upgrading
-I have worked to migrate the app to use laravel rust after initially writing the app in my own Franken-framework glued together by hand.
-I believe this will long term improve the stability and security posture of the app by trusting a team with experience building
-strong web frameworks. The migration process may require some manual intervention.
 
-## Database
-Migrations were moved over to the laravel migration system. Due to this if you try to upgrade past 1.0.0
-without first running that version you may encounter an error. If you see the migration error
-when starting up your app try running the 1.0.0 version of the app first and then moving to latest.
+**`1.2.0` is the last release that can adopt a pre-Laravel database or convert old password hashes.** If you're upgrading from before `1.0.0`, run `1.0.0` first to bring the database up to date, then run `1.2.0` before upgrading to 2.0. Back up your database and media volume together before upgrading.
 
-## Environment variables
+- On `1.2.0`, sign in through the web app or OPDS to convert your password and KOReader sync key. Accounts that still have an old password after upgrading can use `docker compose exec papyrd /app/papyrd user:reset-password USERNAME`. Re-enter the new password on KOReader too.
+- Set `APP_URL` and `APP_KEY`, use `SERVER_HOST` and `SERVER_PORT` in place of `PAPYRD_BIND_ADDRESS`, and change the ingest command to `["ingest:watch"]`. `/app/ingest` can still be the mounted ingest directory. See the [1.2.0 upgrade notes](https://github.com/rileymathews/papyrd-server/blob/1.2.0/README.md#upgrading) to convert `PAPYRD_SESSION_SECRET` without rotating the Laravel key.
 
-Set `APP_URL` before upgrading to a release that restores Laravel's host checks. Requests through a different hostname (including a LAN alias or a health check using another host) return `400` in production. Use the configured hostname for those requests.
-
-Existing deployments can keep `PAPYRD_SESSION_SECRET`, `PAPYRD_BIND_ADDRESS`, and the `/app/ingest` Compose command. When set, `SERVER_HOST` and `SERVER_PORT` take precedence over the corresponding parts of `PAPYRD_BIND_ADDRESS`.
-
-Relative `PAPYRD_STORAGE_ROOT` and `PAPYRD_INGEST_ROOT` paths resolve against `APP_BASE_PATH`, which defaults to the working directory. The web and ingest services should point `PAPYRD_STORAGE_ROOT` at the same shared volume.
-
-If you switch from `PAPYRD_SESSION_SECRET` to a newly generated `APP_KEY`, expect existing browser sessions to be signed out. To keep the existing key, with the default AES-256-CBC cipher you can set `APP_KEY` to `base64:` followed by the output of `printf '%s' "$PAPYRD_SESSION_SECRET" | openssl dgst -sha256 -binary | openssl base64 -A`.
-
-## Password hashes
-Laravel uses a different password hashing algorithm than my initial implementation.
-In version 1.1.1 a live migration system was added where as you login we migrate
-your password to the new hash. At some version in the future this will be
-deprecated and you will need to run a manual reset command on the server
-to update your password.
+For installations outside Docker, install the PostgreSQL client (`psql`) before initializing a fresh database.

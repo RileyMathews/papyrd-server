@@ -110,7 +110,8 @@ pub mod permissions {
         if !User::query().filter(User::id.eq(user_id)).exists().await? {
             return Ok(redirect!(users::index).status(303));
         }
-        let permissions = submitted_permissions(&request).await?;
+        let form: PermissionForm = request.validate().await?;
+        let permissions = parse_permissions(&form.permissions)?;
         if !user_permissions::set_permissions_for_user(user_id, &permissions, current_user.id)
             .await?
         {
@@ -131,28 +132,6 @@ pub mod permissions {
                 checked: active_permissions.contains(permission),
             })
             .collect()
-    }
-
-    async fn submitted_permissions(request: &Request) -> laravel::Result<Vec<Permission>> {
-        // A form opened before the upgrade can still submit repeated, unbracketed fields.
-        let legacy_values: Vec<_> = request
-            .content()
-            .filter(|_| {
-                request
-                    .header("content-type")
-                    .is_some_and(|value| value.starts_with("application/x-www-form-urlencoded"))
-            })
-            .into_iter()
-            .flat_map(|body| url::form_urlencoded::parse(body))
-            .filter(|(key, _)| key == "permissions")
-            .map(|(_, value)| value.into_owned())
-            .collect();
-        let values = if legacy_values.is_empty() {
-            request.validate::<PermissionForm>().await?.permissions
-        } else {
-            legacy_values
-        };
-        parse_permissions(&values)
     }
 
     fn parse_permissions(values: &[String]) -> laravel::Result<Vec<Permission>> {

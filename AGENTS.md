@@ -48,12 +48,3 @@ Load the relevant skill under `.agents/skills/` when working on these areas:
 - `inertia-frontend` — Building Inertia v3 + React + TypeScript pages, forms, shared props, and Vite Plus assets.
 - `upgrading-laravel-rust` — Upgrading `laravel-rust` to the latest release and applying applicable changes from the bundled `docs/upgrade.md`.
 
-# Migration
-This app did not start life as a laravel rust application. We migrated to it. The instructions above are the agent instructions
-generated from the laravel cli but the current application does not always follow them. We are migrating to these patterns over time.
-
-We are going to save bringing in the npm tooling for last if at all so do not bring in any of the npm tooling yet though.
-But still try to follow the frontend patterns everywhere we can.
-
-We still have some temporary migration specific code for things like databases and password migration. By the team we get to
-version 2.0.0 I want to have all of that temporary migration specific code gone.

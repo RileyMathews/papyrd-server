@@ -4,7 +4,7 @@ WORKDIR /app
 
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
-COPY database/migrations ./database/migrations
+COPY database ./database
 
 RUN cargo build --release --locked --bin papyrd
 
@@ -12,11 +12,12 @@ FROM debian:bookworm-slim
 
 WORKDIR /app
 
-ENV PAPYRD_BIND_ADDRESS=0.0.0.0:3000
+ENV SERVER_HOST=0.0.0.0
+ENV SERVER_PORT=3000
 ENV PAPYRD_STORAGE_ROOT=/app/storage
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates postgresql-client \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --no-create-home nonroot \

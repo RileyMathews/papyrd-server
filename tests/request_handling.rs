@@ -1,6 +1,5 @@
 use std::io::{Cursor, Write};
 
-use argon2::{Argon2, password_hash::PasswordHasher};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::{
     Application, http::client::Attachment, storage, stream::TryStreamExt,
@@ -18,7 +17,6 @@ use papyrd::{
 use serde_json::json;
 
 #[tokio::test]
-#[ignore = "requires a PostgreSQL test DATABASE_URL with permission to create databases"]
 async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::Result<()> {
     let app = test_app()?;
     let media = app.scope(async || storage::fake("media")).await?;
@@ -111,35 +109,39 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
         .await
         .assert_ok()
         .assert_see("permissions[]");
-    for field in ["permissions%5B%5D", "permissions"] {
-        app.patch(&permissions_url)
-            .acting_as(&admin)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(format!(
-                "{field}=publication.upload&{field}=publication.delete"
-            ))
-            .await
-            .assert_redirect_to(format!("{permissions_url}/edit?saved=1"));
-        let permissions = app
-            .scope(async || user_permissions::permission_set_for_user(reader.id).await)
-            .await?;
-        assert!(permissions.contains(Permission::PublicationUpload));
-        assert!(permissions.contains(Permission::PublicationDelete));
-        app.get("/books/create")
-            .acting_as(&reader)
-            .await
-            .assert_ok();
-        app.patch(&permissions_url)
-            .acting_as(&admin)
-            .form([("other", "unused")])
-            .await
-            .assert_redirect_to(format!("{permissions_url}/edit?saved=1"));
-        let permissions = app
-            .scope(async || user_permissions::permission_set_for_user(reader.id).await)
-            .await?;
-        assert!(!permissions.contains(Permission::PublicationUpload));
-        assert!(!permissions.contains(Permission::PublicationDelete));
-    }
+    app.patch(&permissions_url)
+        .acting_as(&admin)
+        .form([
+            ("permissions[]", "publication.upload"),
+            ("permissions[]", "publication.delete"),
+        ])
+        .await
+        .assert_redirect_to(format!("{permissions_url}/edit?saved=1"));
+    app.patch(&permissions_url)
+        .acting_as(&admin)
+        .header("accept", "application/json")
+        .form([("permissions", "publication.delete")])
+        .await
+        .assert_status(422);
+    let permissions = app
+        .scope(async || user_permissions::permission_set_for_user(reader.id).await)
+        .await?;
+    assert!(permissions.contains(Permission::PublicationUpload));
+    assert!(permissions.contains(Permission::PublicationDelete));
+    app.get("/books/create")
+        .acting_as(&reader)
+        .await
+        .assert_ok();
+    app.patch(&permissions_url)
+        .acting_as(&admin)
+        .form([("other", "unused")])
+        .await
+        .assert_redirect_to(format!("{permissions_url}/edit?saved=1"));
+    let permissions = app
+        .scope(async || user_permissions::permission_set_for_user(reader.id).await)
+        .await?;
+    assert!(!permissions.contains(Permission::PublicationUpload));
+    assert!(!permissions.contains(Permission::PublicationDelete));
 
     app.get("/books")
         .acting_as(&reader)
@@ -172,13 +174,9 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
         .await
         .assert_ok()
         .assert_see("1 uploaded")
-        .assert_see("2 failed")
-        .assert_see_in_order(&[
-            "first.epub",
-            "Added to the catalog.",
-            "second.epub",
-            "legacy.epub",
-        ]);
+        .assert_see("1 failed")
+        .assert_dont_see("legacy.epub")
+        .assert_see_in_order(&["first.epub", "Added to the catalog.", "second.epub"]);
     let book = app
         .scope(async || Publication::query().first_or_fail().await)
         .await?;
@@ -245,19 +243,8 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
         .await;
     session.assert_redirect_to("/");
 
-    let legacy_hash = Argon2::default()
-        .hash_password_with_salt(b"secret", b"test-legacy-salt")
-        .unwrap()
-        .to_string();
-    app.scope(async || {
-        User::query()
-            .filter(User::id.eq(reader.id))
-            .update()
-            .password_hash(laravel::hash::PasswordHash::from(legacy_hash.as_str()))
-            .await
-    })
-    .await?;
     let authorization = format!("Basic {}", STANDARD.encode("reader:secret"));
+    let invalid_authorization = format!("Basic {}", STANDARD.encode("reader:wrong"));
     let download_url = format!("{book_url}/download");
     let cover_url = format!("{book_url}/cover");
     for url in [&download_url, &cover_url] {
@@ -271,21 +258,16 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
 
     app.get(&download_url)
         .with_cookies_from(&session)
-        .header("authorization", &authorization)
+        .header("authorization", &invalid_authorization)
         .await
         .assert_ok()
         .assert_download("first.epub");
     app.get(&cover_url)
         .with_cookies_from(&session)
-        .header("authorization", &authorization)
+        .header("authorization", &invalid_authorization)
         .await
         .assert_ok()
         .assert_header("content-type", "image/png");
-    assert_eq!(
-        user(&app, "reader").await?.password_hash.as_str(),
-        legacy_hash
-    );
-
     app.get(&download_url)
         .header("authorization", &authorization)
         .await
@@ -296,11 +278,6 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
         .await
         .assert_ok()
         .assert_header("content-type", "image/png");
-    assert_ne!(
-        user(&app, "reader").await?.password_hash.as_str(),
-        legacy_hash
-    );
-
     app.get("/opds")
         .with_cookies_from(&session)
         .await
@@ -319,7 +296,6 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
 }
 
 #[tokio::test]
-#[ignore = "requires a PostgreSQL test DATABASE_URL with permission to create databases"]
 async fn upload_removes_epub_if_cover_cannot_be_written() -> laravel::Result<()> {
     let app = test_app()?;
     let media = app.scope(async || storage::fake("media")).await?;
@@ -354,7 +330,6 @@ async fn upload_removes_epub_if_cover_cannot_be_written() -> laravel::Result<()>
 }
 
 #[tokio::test]
-#[ignore = "requires a PostgreSQL test DATABASE_URL with permission to create databases"]
 async fn catalog_and_sync_routes_keep_their_protocol_responses() -> laravel::Result<()> {
     let app = test_app()?;
     app.post("/register")

@@ -1,9 +1,5 @@
-use argon2::{
-    Argon2,
-    password_hash::{PasswordVerifier, phc::PasswordHash},
-};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use laravel::{ErrorContext, auth::UserProvider, hash, http::HeaderValue};
+use laravel::{auth::UserProvider, hash, http::HeaderValue};
 use uuid::Uuid;
 
 use crate::models::user::User;
@@ -60,25 +56,6 @@ pub async fn hash_credentials(password: &str) -> laravel::Result<(hash::Password
     Ok((password_hash, userkey_hash))
 }
 
-async fn verify_credential(credential: &str, stored_hash: &str) -> laravel::Result<bool> {
-    if !stored_hash.starts_with("$argon2") {
-        // Laravel's bcrypt check truncates long inputs. Reject them before verification.
-        return Ok(password_validation_error(credential).is_none()
-            && hash::check(credential, stored_hash).await);
-    }
-
-    let credential = credential.to_owned();
-    let stored_hash = stored_hash.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let parsed_hash =
-            PasswordHash::new(&stored_hash).context("failed to parse password hash")?;
-        Ok(Argon2::default()
-            .verify_password(credential.as_bytes(), &parsed_hash)
-            .is_ok())
-    })
-    .await?
-}
-
 pub fn kosync_userkey(password: &str) -> String {
     format!("{:x}", md5::compute(password))
 }
@@ -87,38 +64,20 @@ pub async fn password_auth_user(
     normalized_username: &str,
     password: &str,
 ) -> laravel::Result<Option<User>> {
-    loop {
-        let Some(mut user) = User::query()
-            .filter(User::normalized_username.eq(normalized_username))
-            .first()
-            .await?
-        else {
-            return Ok(None);
-        };
-        if !verify_credential(password, user.password_hash.as_str()).await? {
-            return Ok(None);
-        }
-        // Old accounts with passwords bcrypt can't represent keep working until an operator resets them.
-        if !user.password_hash.as_str().starts_with("$argon2")
-            || password_validation_error(password).is_some()
-        {
-            return Ok(Some(user));
-        }
-
-        let (password_hash, kosync_userkey_hash) = hash_credentials(password).await?;
-        // Update only the hash we verified. Retry authentication if another request reset or migrated it.
-        let updated = User::query()
-            .filter(User::id.eq(user.id) & User::password_hash.eq(&user.password_hash))
-            .update()
-            .password_hash(&password_hash)
-            .kosync_userkey_hash(Some(kosync_userkey_hash.as_str()))
-            .await?;
-        if updated != 0 {
-            user.password_hash = password_hash;
-            user.kosync_userkey_hash = Some(kosync_userkey_hash);
-            return Ok(Some(user));
-        }
+    // Bcrypt verification truncates long inputs, so enforce the password rules first.
+    if password_validation_error(password).is_some() {
+        return Ok(None);
     }
+    let Some(user) = User::query()
+        .filter(User::normalized_username.eq(normalized_username))
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(hash::check(password, &user.password_hash)
+        .await
+        .then_some(user))
 }
 
 pub async fn basic_auth_user(authorization: Option<&HeaderValue>) -> laravel::Result<Option<User>> {
@@ -171,37 +130,17 @@ pub async fn kosync_auth_user(
         return Ok(None);
     }
 
-    loop {
-        let Some(mut user) = User::query()
-            .filter(User::normalized_username.eq(&normalized_username))
-            .first()
-            .await?
-        else {
-            return Ok(None);
-        };
-        let Some(userkey_hash) = user.kosync_userkey_hash.as_deref() else {
-            return Ok(None);
-        };
-        if !verify_credential(userkey, userkey_hash).await? {
-            return Ok(None);
-        }
-        if !userkey_hash.starts_with("$argon2") {
-            return Ok(Some(user));
-        }
-
-        // Kosync provides only its own key, so it can migrate that hash but not the account password.
-        let kosync_userkey_hash = hash::make(userkey).await?.into_string();
-        // If a reset or another migration changed the key, verify against the new hash before accepting it.
-        let updated = User::query()
-            .filter(User::id.eq(user.id) & User::kosync_userkey_hash.eq(userkey_hash))
-            .update()
-            .kosync_userkey_hash(Some(kosync_userkey_hash.as_str()))
-            .await?;
-        if updated != 0 {
-            user.kosync_userkey_hash = Some(kosync_userkey_hash);
-            return Ok(Some(user));
-        }
-    }
+    let Some(user) = User::query()
+        .filter(User::normalized_username.eq(&normalized_username))
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(userkey_hash) = user.kosync_userkey_hash.as_deref() else {
+        return Ok(None);
+    };
+    Ok(hash::check(userkey, userkey_hash).await.then_some(user))
 }
 
 fn header_value_str(value: Option<&HeaderValue>) -> Option<&str> {

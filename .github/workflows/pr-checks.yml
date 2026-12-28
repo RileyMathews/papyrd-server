@@ -16,6 +16,20 @@ jobs:
   rust:
     name: Rust format, lint, and test
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: papyrd_test
+          POSTGRES_USER: papyrd
+          POSTGRES_PASSWORD: papyrd
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U papyrd -d papyrd_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - name: Check out repository
@@ -38,4 +52,6 @@ jobs:
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Run tests
+        env:
+          DATABASE_URL: postgres://papyrd:papyrd@127.0.0.1:5432/papyrd_test
         run: cargo test --all-targets --all-features --locked

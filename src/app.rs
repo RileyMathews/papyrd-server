@@ -10,6 +10,7 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_config(config::configure)
         .with_migrations(migrations())
+        .with_schema(laravel::db::schema!("database/schema"))
         .with_services(|services| {
             services.singleton(async |_| Ok(BrowserUsers));
             services.singleton(async |_| Ok(OpdsBasicAuth));
