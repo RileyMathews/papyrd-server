@@ -1,7 +1,10 @@
 use laravel::db::{self, col, values};
 use uuid::Uuid;
 
-use crate::permissions::{Permission, PermissionSet};
+use crate::{
+    models::user::User,
+    permissions::{Permission, PermissionSet},
+};
 
 pub async fn permission_set_for_user(user_id: Uuid) -> laravel::Result<PermissionSet> {
     let permissions = db::table("user_permissions")
@@ -41,10 +44,10 @@ pub async fn set_permissions_for_user(
     granted_by_user_id: Uuid,
 ) -> laravel::Result<bool> {
     db::transaction(async |_| {
-        let user = db::table("users")
-            .filter(col("id").eq(user_id))
+        let user = User::query()
+            .filter(User::id.eq(user_id))
             .lock_for_update()
-            .value::<Uuid>("id")
+            .value(User::id)
             .await?;
         if user.is_none() {
             return Ok(false);

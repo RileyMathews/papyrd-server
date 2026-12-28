@@ -7,7 +7,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::{ErrorContext, auth::UserProvider, hash};
 use uuid::Uuid;
 
-use crate::domain::user::User;
+use crate::models::user::User;
 
 pub struct BrowserUsers;
 

@@ -14,9 +14,9 @@ use crate::{
     domain::{
         publication::{PublicationDetail, PublicationSummary},
         reading_progress::ReadingProgress,
-        user::User,
     },
     handlers::nav::NavView,
+    models::user::User,
     permissions::Permission,
     repositories::{publications, user_permissions},
     state::AppState,

@@ -6,10 +6,7 @@ use laravel::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    auth,
-    domain::{reading_progress::ReadingProgress, user::User},
-};
+use crate::{auth, domain::reading_progress::ReadingProgress, models::user::User};
 
 const KOSYNC_MEDIA_TYPE: &str = "application/vnd.koreader.v1+json";
 const KOSYNC_AUTH_USER_HEADER: &str = "x-auth-user";
