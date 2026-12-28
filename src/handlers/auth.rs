@@ -2,7 +2,7 @@ use axum::{Form, extract::Query, http::StatusCode, response::Redirect};
 use laravel::{
     auth::Auth,
     container::Inject,
-    db::{self, col, values},
+    db::{self, values},
     http::{IntoResponse, Response},
     model::create,
     view::{data, view},
@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     auth,
-    domain::user::User,
+    models::{signup_invite::SignupInvite, user::User},
     permissions::Permission,
-    repositories::{signup_invites, user_permissions},
+    repositories::user_permissions,
     state::AppState,
 };
 
@@ -165,9 +165,9 @@ pub async fn signup(
                 .as_deref()
                 .filter(|_| signup_availability.invite_unlocked)
             {
-                let claimed = signup_invites::open()
-                    .filter(col("invite_key").eq(key))
-                    .update(values! { used_at: db::raw!("now()"), used_by_user_id: user.id })
+                let claimed = SignupInvite::query()
+                    .filter(SignupInvite::open() & SignupInvite::invite_key.eq(key))
+                    .update_values(values! { used_at: db::raw!("now()"), used_by_user_id: user.id })
                     .await?;
                 if claimed == 0 {
                     return Ok(None);
@@ -274,8 +274,8 @@ async fn signup_availability(
     let invite_unlocked = if signup_limited {
         match invite_key {
             Some(invite_key) => {
-                signup_invites::open()
-                    .filter(col("invite_key").eq(invite_key))
+                SignupInvite::query()
+                    .filter(SignupInvite::open() & SignupInvite::invite_key.eq(invite_key))
                     .exists()
                     .await?
             }

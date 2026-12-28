@@ -6,8 +6,9 @@ use axum_extra::extract::Form;
 use laravel::{
     auth::Auth,
     container::Inject,
-    db::{self, col, values},
+    db::{self, values},
     http::{IntoResponse, Response},
+    model::create,
     time::Timestamp,
     view::{data, view},
 };
@@ -16,10 +17,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    domain::user::User,
     handlers::nav::NavView,
+    models::{signup_invite::SignupInvite, user::User},
     permissions::{Permission, PermissionSet},
-    repositories::{signup_invites, user_permissions},
+    repositories::user_permissions,
     state::AppState,
 };
 
@@ -154,19 +155,17 @@ pub async fn invites(
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    let rows = signup_invites::open()
-        .left_join(
-            "users",
-            col("users.id").eq(col("signup_invites.created_by_user_id")),
-        )
-        .select([
-            "signup_invites.id",
-            "signup_invites.invite_key",
-            "signup_invites.note",
-            "signup_invites.expires_at",
-            "users.username",
-        ])
-        .order_by(col("signup_invites.created_at").desc())
+    let rows = db::table("signup_invites")
+        .filter(SignupInvite::open())
+        .left_join("users", SignupInvite::created_by_user_id.eq(User::id))
+        .select((
+            SignupInvite::id,
+            SignupInvite::invite_key,
+            SignupInvite::note,
+            SignupInvite::expires_at,
+            User::username,
+        ))
+        .order_by(SignupInvite::created_at.desc())
         .get::<(Uuid, String, Option<String>, Timestamp, Option<String>)>()
         .await?;
     let invites: Vec<_> = rows
@@ -205,14 +204,13 @@ pub async fn create_invite(
     let expires_at = Timestamp::now().checked_add(std::time::Duration::from_secs(
         state.invite_expiration_seconds() as u64,
     ))?;
-    db::table("signup_invites")
-        .insert(values! {
-            invite_key: Uuid::new_v4().simple().to_string(),
-            note: note.as_deref(),
-            created_by_user_id: current_user.id,
-            expires_at: expires_at,
-        })
-        .await?;
+    create!(SignupInvite {
+        invite_key: Uuid::new_v4().simple().to_string(),
+        note,
+        created_by_user_id: current_user.id,
+        expires_at,
+    })
+    .await?;
 
     Ok(Redirect::to("/admin/invites?created=1").into_response())
 }
@@ -225,9 +223,9 @@ pub async fn expire_invite(
         return Ok(Redirect::to("/signin").into_response());
     };
 
-    signup_invites::open()
-        .filter(col("id").eq(invite_id))
-        .update(values! { revoked_at: db::raw!("now()") })
+    SignupInvite::query()
+        .filter(SignupInvite::open() & SignupInvite::id.eq(invite_id))
+        .update_values(values! { revoked_at: db::raw!("now()") })
         .await?;
 
     Ok(Redirect::to("/admin/invites?expired=1").into_response())

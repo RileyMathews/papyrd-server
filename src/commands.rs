@@ -2,7 +2,7 @@ use laravel::{
     Error,
     console::{Console, command},
 };
-use papyrd::{auth, domain::user::User};
+use papyrd::{auth, models::user::User};
 
 #[command("user:reset-password")]
 pub async fn reset_password(console: &mut Console, username: String) -> laravel::Result<()> {

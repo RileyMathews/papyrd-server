@@ -7,8 +7,8 @@ use laravel::{
 use serde_json::json;
 
 use crate::{
-    domain::user::User,
     handlers::nav::NavView,
+    models::user::User,
     repositories::{publications, user_permissions},
 };
 

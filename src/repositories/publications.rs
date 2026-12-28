@@ -1,9 +1,17 @@
-use laravel::db::{self, col, values};
+use chrono::{DateTime, Utc};
+use laravel::{
+    db::{self, col, values},
+    model::create,
+};
 use uuid::Uuid;
 
-use crate::domain::publication::{
-    AuthorSummary, Contributor, ContributorRole, MAX_PAGE_SIZE, NewPublication,
-    OpdsPublicationSummary, PaginatedResult, PublicationDetail, PublicationSummary,
+use crate::{
+    domain::publication::{
+        AuthorSummary, Contributor, ContributorRole, MAX_PAGE_SIZE, NewPublication,
+        OpdsPublicationSummary, PaginatedResult, PublicationDetail, PublicationSummary,
+        title_initial,
+    },
+    models::{asset::Asset, contributor, publication::Publication},
 };
 
 pub enum PublicationOrder {
@@ -13,23 +21,22 @@ pub enum PublicationOrder {
 
 pub async fn create_publication(publication: &NewPublication) -> laravel::Result<()> {
     db::transaction(async |_| {
-        db::table("publications")
-            .insert(values! {
-                id: publication.id,
-                source_identifier: &publication.source_identifier,
-                title: &publication.title,
-                sort_title: publication.title.to_lowercase(),
+        create!(Publication {
+            id: publication.id,
+            source_identifier: &publication.source_identifier,
+            title: &publication.title,
+            sort_title: publication.title.to_lowercase(),
+        })
+        .await?;
+        for (position, contributor) in publication.contributors.iter().enumerate() {
+            let row = create!(contributor::Contributor {
+                name: &contributor.name,
             })
             .await?;
-        for (position, contributor) in publication.contributors.iter().enumerate() {
-            let contributor_id = Uuid::new_v4();
-            db::table("contributors")
-                .insert(values! { id: contributor_id, name: &contributor.name })
-                .await?;
             db::table("publication_contributors")
                 .insert(values! {
                     publication_id: publication.id,
-                    contributor_id: contributor_id,
+                    contributor_id: row.id,
                     role: contributor.role.as_db_value(),
                     position: position as i32,
                 })
@@ -42,18 +49,17 @@ pub async fn create_publication(publication: &NewPublication) -> laravel::Result
                 .map(|asset| ("cover_image", asset)),
         );
         for (kind, asset) in assets {
-            db::table("assets")
-                .insert(values! {
-                    id: asset.id,
-                    publication_id: publication.id,
-                    kind: kind,
-                    storage_path: &asset.storage_path,
-                    media_type: &asset.media_type,
-                    byte_size: asset.byte_size,
-                    partial_md5: asset.partial_md5.as_deref(),
-                    original_filename: asset.original_filename.as_deref(),
-                })
-                .await?;
+            create!(Asset {
+                id: asset.id,
+                publication_id: publication.id,
+                kind,
+                storage_path: &asset.storage_path,
+                media_type: &asset.media_type,
+                byte_size: asset.byte_size,
+                partial_md5: asset.partial_md5.as_deref(),
+                original_filename: asset.original_filename.as_deref(),
+            })
+            .await?;
         }
         Ok(())
     })
@@ -62,20 +68,21 @@ pub async fn create_publication(publication: &NewPublication) -> laravel::Result
 
 pub async fn delete_publication(publication_id: Uuid) -> laravel::Result<Vec<String>> {
     db::transaction(async |_| {
-        let paths = db::table("assets")
-            .filter(col("publication_id").eq(publication_id))
-            .pluck::<String>("storage_path")
+        let paths = Asset::query()
+            .filter(Asset::publication_id.eq(publication_id))
+            .pluck(Asset::storage_path)
             .await?;
-        let deleted = db::table("publications")
-            .filter(col("id").eq(publication_id))
+        let deleted = Publication::query()
+            .filter(Publication::id.eq(publication_id))
             .delete()
             .await?;
         if deleted == 0 {
             return Ok(Vec::new());
         }
-        let linked_publications = db::table("publication_contributors")
-            .filter(col("publication_contributors.contributor_id").eq(col("contributors.id")));
-        db::table("contributors")
+        let linked_publications = db::table("publication_contributors").filter(
+            col("publication_contributors.contributor_id").eq(contributor::Contributor::id),
+        );
+        contributor::Contributor::query()
             .filter(!db::exists(linked_publications))
             .delete()
             .await?;
@@ -155,38 +162,18 @@ pub async fn list_publications_by_author(
 pub async fn find_publication_by_id(
     publication_id: Uuid,
 ) -> laravel::Result<Option<PublicationDetail>> {
-    let Some(mut publication) = db::table("publications as p")
-        .left_join(
-            "assets as cover",
-            col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"),
-        )
-        .left_join(
-            "assets as epub",
-            col("epub.publication_id").eq(col("p.id")) & col("epub.kind").eq("primary_epub"),
-        )
-        .select((
-            "p.id",
-            "p.source_identifier",
-            "p.title",
-            "p.updated_at",
-            col("cover.storage_path").max().alias("cover_image_path"),
-            col("cover.media_type")
-                .max()
-                .alias("cover_image_media_type"),
-            col("epub.storage_path").max().alias("epub_path"),
-            col("epub.partial_md5").max().alias("epub_partial_md5"),
-            col("epub.original_filename")
-                .max()
-                .alias("original_filename"),
-        ))
-        .filter(col("p.id").eq(publication_id))
-        .group_by(["p.id"])
-        .first::<PublicationDetail>()
+    let Some(publication) = Publication::query()
+        .with_max(Publication::cover_images, Asset::storage_path)
+        .with_max(Publication::cover_images, Asset::media_type)
+        .with_max(Publication::primary_epubs, Asset::storage_path)
+        .with_max(Publication::primary_epubs, Asset::partial_md5)
+        .with_max(Publication::primary_epubs, Asset::original_filename)
+        .find(publication_id)
         .await?
     else {
         return Ok(None);
     };
-    publication.contributors = db::table("publication_contributors as pc")
+    let contributors = db::table("publication_contributors as pc")
         .join(
             "contributors as c",
             col("c.id").eq(col("pc.contributor_id")),
@@ -203,7 +190,23 @@ pub async fn find_publication_by_id(
             role: ContributorRole::from_db_value(&role),
         })
         .collect();
-    Ok(Some(publication))
+    let updated_at =
+        DateTime::<Utc>::from_timestamp_micros(publication.updated_at.as_microsecond())
+            .ok_or_else(|| laravel::Error::msg("Timestamp in updated_at is out of range"))?;
+
+    Ok(Some(PublicationDetail {
+        id: publication.id,
+        source_identifier: publication.source_identifier,
+        title_initial: title_initial(&publication.title),
+        title: publication.title,
+        contributors,
+        updated_at,
+        cover_image_path: publication.cover_images.max(Asset::storage_path),
+        cover_image_media_type: publication.cover_images.max(Asset::media_type),
+        epub_path: publication.primary_epubs.max(Asset::storage_path),
+        epub_partial_md5: publication.primary_epubs.max(Asset::partial_md5),
+        original_filename: publication.primary_epubs.max(Asset::original_filename),
+    }))
 }
 
 pub async fn list_opds_publications(
@@ -213,7 +216,7 @@ pub async fn list_opds_publications(
 ) -> laravel::Result<PaginatedResult<OpdsPublicationSummary>> {
     let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
     let offset = (page.max(1) - 1).saturating_mul(per_page);
-    let total_items = db::table("publications").count().await? as i64;
+    let total_items = Publication::query().count().await? as i64;
     let query = db::table("publications as p")
         .left_join("publication_contributors as pc", col("pc.publication_id").eq(col("p.id")))
         .left_join("contributors as c", col("c.id").eq(col("pc.contributor_id")))

@@ -2,13 +2,16 @@ use axum::extract::Path;
 use laravel::{
     OrAbort,
     auth::Auth,
-    db::{self, col},
+    db,
     http::{HeaderMap, IntoResponse, Redirect, Response, StatusCode, header},
     storage,
 };
 use uuid::Uuid;
 
-use crate::{auth, domain::user::User};
+use crate::{
+    auth,
+    models::{asset::Asset, publication::Publication, user::User},
+};
 
 pub async fn download_epub(
     Path(publication_id): Path<Uuid>,
@@ -21,20 +24,19 @@ pub async fn download_epub(
             .into_response());
     };
 
-    let (title, epub_path, original_filename) = db::table("publications as p")
-        .join("assets as epub", col("epub.publication_id").eq(col("p.id")))
-        .filter(col("p.id").eq(publication_id) & col("epub.kind").eq("primary_epub"))
-        .select((
-            "p.title",
-            col("epub.storage_path").max(),
-            col("epub.original_filename").max(),
-        ))
-        .group_by(["p.id"])
-        .first::<(String, String, Option<String>)>()
+    let publication = Publication::query()
+        .with_max(Publication::primary_epubs, Asset::storage_path)
+        .with_max(Publication::primary_epubs, Asset::original_filename)
+        .find(publication_id)
         .await?
         .or_abort(StatusCode::NOT_FOUND)?;
+    let epub_path = publication
+        .primary_epubs
+        .max(Asset::storage_path)
+        .or_abort(StatusCode::NOT_FOUND)?;
+    let original_filename = publication.primary_epubs.max(Asset::original_filename);
 
-    let filename = epub_download_filename(&title, original_filename.as_deref());
+    let filename = epub_download_filename(&publication.title, original_filename.as_deref());
     Ok(storage::disk("media")?
         .download(&epub_path)
         .map_err(asset_path_error)?
@@ -55,9 +57,9 @@ pub async fn cover_image(
     };
 
     let (cover_path, media_type) = db::table("assets")
-        .filter(col("publication_id").eq(publication_id) & col("kind").eq("cover_image"))
-        .select((col("storage_path").max(), col("media_type").max()))
-        .group_by(["publication_id"])
+        .filter(Asset::publication_id.eq(publication_id) & Asset::kind.eq("cover_image"))
+        .select((Asset::storage_path.max(), Asset::media_type.max()))
+        .group_by([Asset::publication_id])
         .first::<(String, String)>()
         .await?
         .or_abort(StatusCode::NOT_FOUND)?;

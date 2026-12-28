@@ -9,9 +9,9 @@ use laravel::{
 use serde::Serialize;
 
 use crate::{
-    domain::user::User,
     handlers::nav::NavView,
     ingest::{self, IngestError},
+    models::user::User,
     permissions::Permission,
     repositories::user_permissions,
     state::AppState,

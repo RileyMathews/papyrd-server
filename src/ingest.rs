@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use laravel::db::{self, col};
 use uuid::Uuid;
 
 use crate::{
     domain::publication::{NewPublication, NewPublicationAsset},
     epub, kosync_hash,
+    models::publication::Publication,
     repositories::publications,
     state::AppState,
 };
@@ -30,8 +30,8 @@ pub async fn ingest_epub(
     let parsed =
         epub::parse_metadata(bytes).map_err(|error| IngestError::Invalid(error.to_string()))?;
 
-    if db::table("publications")
-        .filter(col("source_identifier").eq(&parsed.source_identifier))
+    if Publication::query()
+        .filter(Publication::source_identifier.eq(&parsed.source_identifier))
         .exists()
         .await
         .map_err(IngestError::App)?
