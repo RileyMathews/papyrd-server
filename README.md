@@ -42,6 +42,7 @@ services:
     environment:
       DATABASE_URL: postgres://papyrd:change-me@postgres:5432/papyrd
       APP_KEY: "${APP_KEY}"
+      APP_URL: "${APP_URL:?Set APP_URL to your Papyrd URL}"
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: 3000
       PAPYRD_STORAGE_ROOT: /app/storage # THIS MUST MATCH INGEST STORAGE ROOT IF USING INGEST SERVICE
@@ -92,7 +93,7 @@ volumes:
 The ingest container here is completely optional. If running you can drop epub files into the ingest directory via whichever method you have available to you (cp, rsync, scp etc...) and the ingest container will
 process the files and add the required metadata to the database before copying the file over to the primary storage directory.
 
-Set `APP_KEY` in Compose's `.env` before starting a new installation. Generate a key with `openssl rand -base64 32` and add the `base64:` prefix. Keep the same key across restarts. For local development, copy `.env.example` to `.env` and run `cargo run -- key:generate`.
+Set `APP_KEY` and `APP_URL` in Compose's `.env` before starting a new installation. Generate a key with `openssl rand -base64 32` and add the `base64:` prefix. Keep the same key across restarts. Set `APP_URL` to the URL your readers and browser use, such as `https://papyrd.example.com`. Laravel checks the request hostname against this URL and its subdomains in production. If you use a reverse proxy, preserve that hostname when forwarding requests. For local development, copy `.env.example` to `.env` and run `cargo run -- key:generate`.
 
 # OPDS
 The OPDS v2 entrypoint for your server will be at the `/opds` path. So for example if your server is live at
@@ -125,6 +126,8 @@ without first running that version you may encounter an error. If you see the mi
 when starting up your app try running the 1.0.0 version of the app first and then moving to latest.
 
 ## Environment variables
+
+Set `APP_URL` before upgrading to a release that restores Laravel's host checks. Requests through a different hostname (including a LAN alias or a health check using another host) return `400` in production. Use the configured hostname for those requests.
 
 Existing deployments can keep `PAPYRD_SESSION_SECRET`, `PAPYRD_BIND_ADDRESS`, and the `/app/ingest` Compose command. When set, `SERVER_HOST` and `SERVER_PORT` take precedence over the corresponding parts of `PAPYRD_BIND_ADDRESS`.
 

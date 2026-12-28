@@ -93,9 +93,19 @@ pub mod progress {
             return Ok(invalid_fields(StatusCode::UNSUPPORTED_MEDIA_TYPE));
         }
 
-        let input = match request.json::<UpdateProgressRequest>() {
+        let Some(body) = request.content() else {
+            return Ok(invalid_fields(StatusCode::BAD_REQUEST));
+        };
+        if !body.trim_ascii_start().starts_with(b"{") {
+            return Ok(invalid_fields(StatusCode::UNPROCESSABLE_ENTITY));
+        }
+        // These protocol strings must round-trip without browser input normalization.
+        let input = match serde_json::from_slice::<UpdateProgressRequest>(body) {
             Ok(input) => input,
-            Err(error) => return Ok(invalid_fields(error.status())),
+            Err(error) if error.is_data() => {
+                return Ok(invalid_fields(StatusCode::UNPROCESSABLE_ENTITY));
+            }
+            Err(_) => return Ok(invalid_fields(StatusCode::BAD_REQUEST)),
         };
         if input.document.trim().is_empty() {
             return Ok(document_missing());

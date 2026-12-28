@@ -28,7 +28,6 @@ pub fn configure() -> ApplicationBuilder {
             routing.web(routes::web::routes);
             routing.routes(routes::protocols::routes);
         })
-        .with_middleware(|middleware, _| http::middleware::configure(middleware))
         .with_errors(|errors, _| {
             errors.render(|error: &GuardError, _, _| Some(error.response()));
         })
