@@ -1,5 +1,6 @@
 use std::io::{Cursor, Write};
 
+use argon2::{Argon2, password_hash::PasswordHasher};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::{
     Application, http::client::Attachment, storage, stream::TryStreamExt,
@@ -238,16 +239,73 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
             "Last synced {} from E-reader",
             synced_at.strftime("%Y-%m-%d %H:%M UTC")
         ));
-    app.get(format!("{book_url}/download"))
-        .acting_as(&admin)
+    let session = app
+        .post("/login")
+        .form([("username", "Admin"), ("password", "secret")])
+        .await;
+    session.assert_redirect_to("/");
+
+    let legacy_hash = Argon2::default()
+        .hash_password_with_salt(b"secret", b"test-legacy-salt")
+        .unwrap()
+        .to_string();
+    app.scope(async || {
+        User::query()
+            .filter(User::id.eq(reader.id))
+            .update()
+            .password_hash(laravel::hash::PasswordHash::from(legacy_hash.as_str()))
+            .await
+    })
+    .await?;
+    let authorization = format!("Basic {}", STANDARD.encode("reader:secret"));
+    let download_url = format!("{book_url}/download");
+    let cover_url = format!("{book_url}/cover");
+    for url in [&download_url, &cover_url] {
+        app.get(url)
+            .header("accept", "application/json")
+            .await
+            .assert_status(303)
+            .assert_redirect_to("/login")
+            .assert_header_missing("www-authenticate");
+    }
+
+    app.get(&download_url)
+        .with_cookies_from(&session)
+        .header("authorization", &authorization)
         .await
         .assert_ok()
         .assert_download("first.epub");
-    app.get(format!("{book_url}/cover"))
-        .acting_as(&admin)
+    app.get(&cover_url)
+        .with_cookies_from(&session)
+        .header("authorization", &authorization)
         .await
         .assert_ok()
         .assert_header("content-type", "image/png");
+    assert_eq!(
+        user(&app, "reader").await?.password_hash.as_str(),
+        legacy_hash
+    );
+
+    app.get(&download_url)
+        .header("authorization", &authorization)
+        .await
+        .assert_ok()
+        .assert_download("first.epub");
+    app.get(&cover_url)
+        .header("authorization", &authorization)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png");
+    assert_ne!(
+        user(&app, "reader").await?.password_hash.as_str(),
+        legacy_hash
+    );
+
+    app.get("/opds")
+        .with_cookies_from(&session)
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", "Basic realm=\"Papyrd\"");
     app.delete(&book_url)
         .acting_as(&admin)
         .await
@@ -318,6 +376,21 @@ async fn catalog_and_sync_routes_keep_their_protocol_responses() -> laravel::Res
         .assert_see("/opdsv1/publications?page=1&amp;per_page=1");
 
     let key = kosync_userkey("secret");
+    app.get("/users/auth")
+        .header("x-auth-user", "reader")
+        .header("x-auth-key", kosync_userkey("wrong"))
+        .await
+        .assert_unauthorized()
+        .assert_header("content-type", "application/vnd.koreader.v1+json")
+        .assert_exact_json(json!({ "code": 2001, "message": "Unauthorized" }));
+    app.get("/users/auth")
+        .header("x-auth-user", "reader")
+        .header("x-auth-key", &key)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "application/vnd.koreader.v1+json")
+        .assert_exact_json(json!({ "authorized": "OK" }));
+
     for (document, progress, percentage, code) in [
         ("", "1", 0.5, 2004),
         ("test", "", 0.5, 2003),

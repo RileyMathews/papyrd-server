@@ -18,17 +18,22 @@ async fn protocol_routes_keep_their_unauthorized_responses() {
             .assert_header("www-authenticate", "Basic realm=\"Papyrd\"");
     }
 
-    app.get("/users/auth")
-        .await
-        .assert_unauthorized()
-        .assert_header("content-type", "application/vnd.koreader.v1+json")
-        .assert_json(json!({ "code": 2001, "message": "Unauthorized" }));
+    for path in ["/users/auth", "/syncs/progress/test"] {
+        app.get(path)
+            .await
+            .assert_unauthorized()
+            .assert_header("content-type", "application/vnd.koreader.v1+json")
+            .assert_exact_json(json!({ "code": 2001, "message": "Unauthorized" }));
+    }
 
     app.put("/syncs/progress")
         .header("sec-fetch-site", "cross-site")
-        .json(json!({ "document": "test", "progress": "1", "percentage": 0.1, "device": "test" }))
+        .header("content-type", "application/vnd.koreader.v1+json")
+        .body("not JSON")
         .await
-        .assert_unauthorized();
+        .assert_unauthorized()
+        .assert_header("content-type", "application/vnd.koreader.v1+json")
+        .assert_exact_json(json!({ "code": 2001, "message": "Unauthorized" }));
 
     app.post("/users/create")
         .header("x-http-method-override", "DELETE")

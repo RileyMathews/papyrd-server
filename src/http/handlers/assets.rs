@@ -1,31 +1,12 @@
-use laravel::{
-    auth::Auth,
-    db,
-    http::{HeaderMap, header},
-    prelude::*,
-    storage,
-};
+use laravel::{db, prelude::*, storage};
 use uuid::Uuid;
 
-use crate::{
-    auth,
-    models::{asset::Asset, publication::Publication, user::User},
-};
+use crate::models::{asset::Asset, publication::Publication};
 
 pub mod downloads {
     use super::*;
 
-    pub async fn show(
-        Params(publication_id): Params<Uuid>,
-        headers: HeaderMap,
-        auth: Auth<User>,
-    ) -> laravel::Result<Response> {
-        let Some(_user) = authenticated_user(&auth, &headers).await? else {
-            return Ok(redirect!(super::super::sessions::create)
-                .status(303)
-                .into_response());
-        };
-
+    pub async fn show(Params(publication_id): Params<Uuid>) -> laravel::Result<Response> {
         let publication = Publication::query()
             .with_max(Publication::primary_epubs, Asset::storage_path)
             .with_max(Publication::primary_epubs, Asset::original_filename)
@@ -51,17 +32,7 @@ pub mod downloads {
 pub mod covers {
     use super::*;
 
-    pub async fn show(
-        Params(publication_id): Params<Uuid>,
-        headers: HeaderMap,
-        auth: Auth<User>,
-    ) -> laravel::Result<Response> {
-        let Some(_user) = authenticated_user(&auth, &headers).await? else {
-            return Ok(redirect!(super::super::sessions::create)
-                .status(303)
-                .into_response());
-        };
-
+    pub async fn show(Params(publication_id): Params<Uuid>) -> laravel::Result<Response> {
         let (cover_path, media_type) = db::table("assets")
             .filter(Asset::publication_id.eq(publication_id) & Asset::kind.eq("cover_image"))
             .select((Asset::storage_path.max(), Asset::media_type.max()))
@@ -126,15 +97,4 @@ fn asset_path_error(error: laravel::Error) -> laravel::Error {
     } else {
         error
     }
-}
-
-async fn authenticated_user(
-    auth: &Auth<User>,
-    headers: &HeaderMap,
-) -> laravel::Result<Option<User>> {
-    if let Some(user) = auth.user().await? {
-        return Ok(Some(user));
-    }
-
-    auth::basic_auth_user(headers.get(header::AUTHORIZATION)).await
 }

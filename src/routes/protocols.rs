@@ -1,14 +1,14 @@
-use laravel::prelude::*;
+use laravel::{auth::Authenticate, prelude::*};
 
 use crate::http::{
+    guards::{KosyncAuth, OpdsBasicAuth},
     handlers::{kosync, opds, opds_v1},
-    middleware::OpdsBasicAuth,
 };
 
 pub fn routes(routes: &mut Router) {
     routes
         .prefix("/opds")
-        .middleware(OpdsBasicAuth)
+        .middleware(Authenticate::via::<OpdsBasicAuth>())
         .group(|routes| {
             routes.get("/", opds::show);
             routes.get("/publications", opds::publications::index);
@@ -19,7 +19,7 @@ pub fn routes(routes: &mut Router) {
         });
     routes
         .prefix("/opdsv1")
-        .middleware(OpdsBasicAuth)
+        .middleware(Authenticate::via::<OpdsBasicAuth>())
         .group(|routes| {
             routes.get("/", opds_v1::show);
             routes.get("/publications", opds_v1::publications::index);
@@ -29,8 +29,12 @@ pub fn routes(routes: &mut Router) {
             routes.get("/authors/{author_key}", opds_v1::authors::show);
         });
     routes.post("/users/create", kosync::registrations::store);
-    routes.get("/users/auth", kosync::authorizations::show);
-    routes.put("/syncs/progress", kosync::progress::update);
-    routes.get("/syncs/progress/{document}", kosync::progress::show);
+    routes
+        .middleware(Authenticate::via::<KosyncAuth>())
+        .group(|routes| {
+            routes.get("/users/auth", kosync::authorizations::show);
+            routes.put("/syncs/progress", kosync::progress::update);
+            routes.get("/syncs/progress/{document}", kosync::progress::show);
+        });
     routes.get("/healthcheck", kosync::health::show);
 }
