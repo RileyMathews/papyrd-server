@@ -3,11 +3,11 @@ use std::path::Path;
 use uuid::Uuid;
 
 use crate::{
+    config::Papyrd,
     domain::publication::{NewPublication, NewPublicationAsset},
     epub, kosync_hash,
     models::publication::Publication,
     repositories::publications,
-    state::AppState,
 };
 
 #[derive(Clone, Debug)]
@@ -23,7 +23,6 @@ pub enum IngestError {
 }
 
 pub async fn ingest_epub(
-    state: &AppState,
     original_filename: Option<String>,
     bytes: &[u8],
 ) -> Result<IngestedEpub, IngestError> {
@@ -43,11 +42,13 @@ pub async fn ingest_epub(
     let publication_id = Uuid::new_v4();
     let asset_id = Uuid::new_v4();
     let relative_path = format!("epubs/{publication_id}.epub");
-    let absolute_path = state.media_root_path_buf().join(&relative_path);
+    let config = laravel::config();
+    let media_root = &config.section::<Papyrd>().media_root;
+    let absolute_path = media_root.join(&relative_path);
     let cover_file = parsed.cover_image.as_ref().map(|cover_image| {
         let cover_asset_id = Uuid::new_v4();
         let relative_path = format!("covers/{cover_asset_id}.{}", cover_image.file_extension);
-        let absolute_path = state.media_root_path_buf().join(&relative_path);
+        let absolute_path = media_root.join(&relative_path);
 
         (cover_asset_id, relative_path, absolute_path)
     });

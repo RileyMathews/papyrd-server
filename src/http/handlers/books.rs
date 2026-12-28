@@ -8,7 +8,6 @@ use crate::{
     models::user::User,
     permissions::Permission,
     repositories::{publications, user_permissions},
-    state::AppState,
 };
 
 mod uploads;
@@ -110,12 +109,11 @@ pub async fn show(
 
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
-    state: Inject<AppState>,
     Params(publication_id): Params<Uuid>,
 ) -> laravel::Result<Redirect> {
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationDelete)?;
 
-    actions::books::delete(&state, publication_id).await?;
+    actions::books::delete(publication_id).await?;
     Ok(redirect!(index).status(303))
 }

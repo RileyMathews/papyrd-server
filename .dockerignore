@@ -1,5 +1,7 @@
 .git
 .gitignore
 .envrc
+.env
+.env.testing
 target
 storage

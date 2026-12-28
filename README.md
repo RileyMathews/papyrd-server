@@ -41,8 +41,9 @@ services:
       - "3000:3000"
     environment:
       DATABASE_URL: postgres://papyrd:change-me@postgres:5432/papyrd
-      PAPYRD_SESSION_SECRET: change-this-to-a-long-random-string
-      PAPYRD_BIND_ADDRESS: 0.0.0.0:3000
+      APP_KEY: "${APP_KEY}"
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: 3000
       PAPYRD_STORAGE_ROOT: /app/storage # THIS MUST MATCH INGEST STORAGE ROOT IF USING INGEST SERVICE
       PAPYRD_DISABLE_SIGNUP_AFTER_FIRST_USER: true # disables signup after the first user has registered. See notes on server config below for more info
       PAPYRD_INVITE_EXPIRATION_SECONDS: 86400 # optional, defaults to 1 day
@@ -55,10 +56,9 @@ services:
   papyrd-ingest: # OPTIONAL only use if you want to use the ingest directory
     image: ghcr.io/rileymathews/papyrd-server:latest
     restart: unless-stopped
-    command: ["/app/ingest"]
+    command: ["ingest:watch"]
     environment:
       DATABASE_URL: postgres://papyrd:change-me@postgres:5432/papyrd
-      PAPYRD_SESSION_SECRET: change-this-to-a-long-random-string
       PAPYRD_STORAGE_ROOT: /app/storage # MAKE SURE THIS MATCHES THE STORAGE ROOT OF YOUR APP SERVICE
       PAPYRD_INGEST_ROOT: /app/ingest
     volumes:
@@ -92,6 +92,8 @@ volumes:
 The ingest container here is completely optional. If running you can drop epub files into the ingest directory via whichever method you have available to you (cp, rsync, scp etc...) and the ingest container will
 process the files and add the required metadata to the database before copying the file over to the primary storage directory.
 
+Set `APP_KEY` in Compose's `.env` before starting a new installation. Generate a key with `openssl rand -base64 32` and add the `base64:` prefix. Keep the same key across restarts. For local development, copy `.env.example` to `.env` and run `cargo run -- key:generate`.
+
 # OPDS
 The OPDS v2 entrypoint for your server will be at the `/opds` path. So for example if your server is live at
 `https://papyrd.mydomain.com` then you should use `https://papyrd.mydomain.com/opds` in your client configurations.
@@ -121,6 +123,14 @@ strong web frameworks. The migration process may require some manual interventio
 Migrations were moved over to the laravel migration system. Due to this if you try to upgrade past 1.0.0
 without first running that version you may encounter an error. If you see the migration error
 when starting up your app try running the 1.0.0 version of the app first and then moving to latest.
+
+## Environment variables
+
+Existing deployments can keep `PAPYRD_SESSION_SECRET`, `PAPYRD_BIND_ADDRESS`, and the `/app/ingest` Compose command. When set, `SERVER_HOST` and `SERVER_PORT` take precedence over the corresponding parts of `PAPYRD_BIND_ADDRESS`.
+
+Relative `PAPYRD_STORAGE_ROOT` and `PAPYRD_INGEST_ROOT` paths resolve against `APP_BASE_PATH`, which defaults to the working directory. The web and ingest services should point `PAPYRD_STORAGE_ROOT` at the same shared volume.
+
+If you switch from `PAPYRD_SESSION_SECRET` to a newly generated `APP_KEY`, expect existing browser sessions to be signed out. To keep the existing key, with the default AES-256-CBC cipher you can set `APP_KEY` to `base64:` followed by the output of `printf '%s' "$PAPYRD_SESSION_SECRET" | openssl dgst -sha256 -binary | openssl base64 -A`.
 
 ## Password hashes
 Laravel uses a different password hashing algorithm than my initial implementation.

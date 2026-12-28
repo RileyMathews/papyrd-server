@@ -6,7 +6,6 @@ use crate::{
     models::user::User,
     permissions::Permission,
     repositories::user_permissions,
-    state::AppState,
 };
 
 use super::NavView;
@@ -49,7 +48,6 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
 
 pub async fn store(
     Authenticated(user): Authenticated<User>,
-    state: Inject<AppState>,
     request: Request,
 ) -> laravel::Result<View> {
     let nav = upload_nav(&user).await?;
@@ -59,7 +57,7 @@ pub async fn store(
         if file.client_name().trim().is_empty() && file.size() == 0 {
             continue;
         }
-        results.push(upload_result_for_file(&state, file).await?);
+        results.push(upload_result_for_file(file).await?);
     }
 
     Ok(upload_page(nav, results, true))
@@ -87,10 +85,7 @@ fn upload_page(nav: NavView, results: Vec<UploadResult>, submitted: bool) -> Vie
     )
 }
 
-async fn upload_result_for_file(
-    state: &AppState,
-    file: UploadedFile,
-) -> laravel::Result<UploadResult> {
+async fn upload_result_for_file(file: UploadedFile) -> laravel::Result<UploadResult> {
     let original_filename = file.client_name().to_owned();
     let filename = if original_filename.trim().is_empty() {
         "Unnamed EPUB".to_owned()
@@ -105,7 +100,7 @@ async fn upload_result_for_file(
         )
     } else {
         let bytes = file.bytes().await?;
-        match ingest::ingest_epub(state, Some(original_filename), &bytes).await {
+        match ingest::ingest_epub(Some(original_filename), &bytes).await {
             Ok(ingested) => (
                 Some(ingested.title),
                 UploadStatus::Uploaded,

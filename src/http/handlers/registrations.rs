@@ -7,8 +7,8 @@ use laravel::{
 use crate::{
     actions::registrations::{self, Registration, SignupAvailability},
     auth,
+    config::Papyrd,
     models::user::User,
-    state::AppState,
 };
 
 use super::books;
@@ -31,7 +31,6 @@ pub struct SignupQuery {
 }
 
 pub async fn create(
-    state: Inject<AppState>,
     Query(query): Query<SignupQuery>,
     auth: Auth<User>,
 ) -> laravel::Result<Response> {
@@ -40,23 +39,23 @@ pub async fn create(
     }
 
     let invite_key = invite_key(query.invite.as_deref());
-    let availability =
-        registrations::availability(state.disable_signup_after_first_user(), invite_key).await?;
+    let limit_signup = laravel::config()
+        .section::<Papyrd>()
+        .disable_signup_after_first_user;
+    let availability = registrations::availability(limit_signup, invite_key).await?;
     Ok(signup_page(&availability, invite_key, "", None))
 }
 
-pub async fn store(
-    state: Inject<AppState>,
-    auth: Auth<User>,
-    request: Request,
-) -> laravel::Result<Response> {
+pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     if auth.user().await?.is_some() {
         return Ok(redirect!(books::home).status(303).into_response());
     }
 
     let form: RegistrationForm = request.parse()?;
     let invite_key = invite_key(form.invite.as_deref());
-    let limit_signup = state.disable_signup_after_first_user();
+    let limit_signup = laravel::config()
+        .section::<Papyrd>()
+        .disable_signup_after_first_user;
     let availability = registrations::availability(limit_signup, invite_key).await?;
     if availability.signup_closed {
         return Ok(signup_page(&availability, invite_key, "", None));

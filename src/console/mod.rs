@@ -4,6 +4,8 @@ use laravel::{
     console::{Console, command},
 };
 
+pub(crate) mod ingest;
+
 #[command("user:reset-password")]
 pub async fn reset_password(console: &mut Console, username: String) -> laravel::Result<()> {
     let username =
