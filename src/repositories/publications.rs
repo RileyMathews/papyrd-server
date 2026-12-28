@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use laravel::{
     db::{self, col, values},
     model::create,
@@ -8,6 +9,7 @@ use crate::{
     domain::publication::{
         AuthorSummary, Contributor, ContributorRole, MAX_PAGE_SIZE, NewPublication,
         OpdsPublicationSummary, PaginatedResult, PublicationDetail, PublicationSummary,
+        title_initial,
     },
     models::{asset::Asset, contributor, publication::Publication},
 };
@@ -160,38 +162,18 @@ pub async fn list_publications_by_author(
 pub async fn find_publication_by_id(
     publication_id: Uuid,
 ) -> laravel::Result<Option<PublicationDetail>> {
-    let Some(mut publication) = db::table("publications as p")
-        .left_join(
-            "assets as cover",
-            col("cover.publication_id").eq(col("p.id")) & col("cover.kind").eq("cover_image"),
-        )
-        .left_join(
-            "assets as epub",
-            col("epub.publication_id").eq(col("p.id")) & col("epub.kind").eq("primary_epub"),
-        )
-        .select((
-            "p.id",
-            "p.source_identifier",
-            "p.title",
-            "p.updated_at",
-            col("cover.storage_path").max().alias("cover_image_path"),
-            col("cover.media_type")
-                .max()
-                .alias("cover_image_media_type"),
-            col("epub.storage_path").max().alias("epub_path"),
-            col("epub.partial_md5").max().alias("epub_partial_md5"),
-            col("epub.original_filename")
-                .max()
-                .alias("original_filename"),
-        ))
-        .filter(col("p.id").eq(publication_id))
-        .group_by(["p.id"])
-        .first::<PublicationDetail>()
+    let Some(publication) = Publication::query()
+        .with_max(Publication::cover_images, Asset::storage_path)
+        .with_max(Publication::cover_images, Asset::media_type)
+        .with_max(Publication::primary_epubs, Asset::storage_path)
+        .with_max(Publication::primary_epubs, Asset::partial_md5)
+        .with_max(Publication::primary_epubs, Asset::original_filename)
+        .find(publication_id)
         .await?
     else {
         return Ok(None);
     };
-    publication.contributors = db::table("publication_contributors as pc")
+    let contributors = db::table("publication_contributors as pc")
         .join(
             "contributors as c",
             col("c.id").eq(col("pc.contributor_id")),
@@ -208,7 +190,23 @@ pub async fn find_publication_by_id(
             role: ContributorRole::from_db_value(&role),
         })
         .collect();
-    Ok(Some(publication))
+    let updated_at =
+        DateTime::<Utc>::from_timestamp_micros(publication.updated_at.as_microsecond())
+            .ok_or_else(|| laravel::Error::msg("Timestamp in updated_at is out of range"))?;
+
+    Ok(Some(PublicationDetail {
+        id: publication.id,
+        source_identifier: publication.source_identifier,
+        title_initial: title_initial(&publication.title),
+        title: publication.title,
+        contributors,
+        updated_at,
+        cover_image_path: publication.cover_images.max(Asset::storage_path),
+        cover_image_media_type: publication.cover_images.max(Asset::media_type),
+        epub_path: publication.primary_epubs.max(Asset::storage_path),
+        epub_partial_md5: publication.primary_epubs.max(Asset::partial_md5),
+        original_filename: publication.primary_epubs.max(Asset::original_filename),
+    }))
 }
 
 pub async fn list_opds_publications(

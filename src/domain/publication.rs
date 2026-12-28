@@ -174,27 +174,6 @@ impl db::FromRow for AuthorSummary {
     }
 }
 
-impl db::FromRow for PublicationDetail {
-    fn from_row(row: &Row) -> laravel::Result<Self> {
-        let title: String = row.try_get("title")?;
-        let updated: laravel::time::Timestamp = row.try_get("updated_at")?;
-        Ok(Self {
-            id: row.try_get("id")?,
-            source_identifier: row.try_get("source_identifier")?,
-            title_initial: title_initial(&title),
-            title,
-            contributors: Vec::new(),
-            updated_at: DateTime::from_timestamp_micros(updated.as_microsecond())
-                .ok_or_else(|| laravel::Error::msg("Timestamp in updated_at is out of range"))?,
-            cover_image_path: row.try_get("cover_image_path")?,
-            cover_image_media_type: row.try_get("cover_image_media_type")?,
-            epub_path: row.try_get("epub_path")?,
-            epub_partial_md5: row.try_get("epub_partial_md5")?,
-            original_filename: row.try_get("original_filename")?,
-        })
-    }
-}
-
 impl db::FromRow for OpdsPublicationSummary {
     fn from_row(row: &Row) -> laravel::Result<Self> {
         let updated: laravel::time::Timestamp = row.try_get("updated_at")?;

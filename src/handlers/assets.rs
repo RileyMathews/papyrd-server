@@ -24,20 +24,19 @@ pub async fn download_epub(
             .into_response());
     };
 
-    let (title, epub_path, original_filename) = db::table("publications")
-        .join("assets", Asset::publication_id.eq(Publication::id))
-        .filter(Publication::id.eq(publication_id) & Asset::kind.eq("primary_epub"))
-        .select((
-            Publication::title,
-            Asset::storage_path.max(),
-            Asset::original_filename.max(),
-        ))
-        .group_by([Publication::id])
-        .first::<(String, String, Option<String>)>()
+    let publication = Publication::query()
+        .with_max(Publication::primary_epubs, Asset::storage_path)
+        .with_max(Publication::primary_epubs, Asset::original_filename)
+        .find(publication_id)
         .await?
         .or_abort(StatusCode::NOT_FOUND)?;
+    let epub_path = publication
+        .primary_epubs
+        .max(Asset::storage_path)
+        .or_abort(StatusCode::NOT_FOUND)?;
+    let original_filename = publication.primary_epubs.max(Asset::original_filename);
 
-    let filename = epub_download_filename(&title, original_filename.as_deref());
+    let filename = epub_download_filename(&publication.title, original_filename.as_deref());
     Ok(storage::disk("media")?
         .download(&epub_path)
         .map_err(asset_path_error)?
