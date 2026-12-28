@@ -21,14 +21,14 @@
           {% if nav is defined %}
           {% include "partials.app_nav" %}
           {% else %}
-          <li><a href="/signin" class="nav-link contrast">Sign in</a></li>
-          <li><a href="/signup" class="nav-link contrast">Sign up</a></li>
+          <li><a href="/login" class="nav-link contrast">Sign in</a></li>
+          <li><a href="/register" class="nav-link contrast">Sign up</a></li>
           {% endif %}
         </ul>
       </nav>
     </header>
 
-    <form id="signout-form" method="post" action="/signout" hidden>
+    <form id="signout-form" method="post" action="/logout" hidden>
       {{ csrf_field() }}
     </form>
     <main class="container">{% block content %}{% endblock %}</main>

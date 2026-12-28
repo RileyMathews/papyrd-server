@@ -16,7 +16,7 @@ use crate::{
         ContributorRole, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, OpdsPublicationSummary, PaginatedResult,
         PublicationDetail,
     },
-    repositories::publications::{self, PublicationOrder},
+    repositories::publications::{self as publication_repository, PublicationOrder},
 };
 
 use super::{author_key_segment, require_opds_basic_auth};
@@ -37,7 +37,7 @@ pub struct PaginationParams {
     per_page: Option<i64>,
 }
 
-pub async fn root(headers: HeaderMap) -> laravel::Result<Response> {
+pub async fn show(headers: HeaderMap) -> laravel::Result<Response> {
     require_opds_basic_auth(&headers).await?;
 
     let entries = vec![
@@ -79,128 +79,146 @@ pub async fn root(headers: HeaderMap) -> laravel::Result<Response> {
     .into_response())
 }
 
-pub async fn publications_feed(
-    headers: HeaderMap,
-    Query(params): Query<PaginationParams>,
-) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
+pub mod publications {
+    use super::*;
 
-    let (page, per_page) = pagination(params);
-    let result =
-        publications::list_opds_publications(page, per_page, PublicationOrder::Title).await?;
+    pub async fn index(
+        headers: HeaderMap,
+        Query(params): Query<PaginationParams>,
+    ) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
 
-    Ok(
-        acquisition_feed("All books", "/opdsv1/publications", page, per_page, result)
-            .into_response(),
-    )
+        let (page, per_page) = pagination(params);
+        let result =
+            publication_repository::list_opds_publications(page, per_page, PublicationOrder::Title)
+                .await?;
+
+        Ok(
+            acquisition_feed("All books", "/opdsv1/publications", page, per_page, result)
+                .into_response(),
+        )
+    }
+
+    pub async fn show(
+        headers: HeaderMap,
+        Path(publication_id): Path<Uuid>,
+    ) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
+
+        let publication = publication_repository::find_publication_by_id(publication_id)
+            .await?
+            .or_abort(StatusCode::NOT_FOUND)?;
+        Ok(view(
+            "opds_v1.entry",
+            data! {
+                publication => PublicationEntry::from_detail(&publication),
+                entry_media_type => ENTRY_MEDIA_TYPE,
+                acquisition_rel => ACQUISITION_REL,
+                image_rel => IMAGE_REL,
+                thumbnail_rel => THUMBNAIL_REL,
+            },
+        )
+        .with_header(header::CONTENT_TYPE, ENTRY_MEDIA_TYPE)
+        .into_response())
+    }
 }
 
-pub async fn recent_publications_feed(
-    headers: HeaderMap,
-    Query(params): Query<PaginationParams>,
-) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
+pub mod recent_publications {
+    use super::*;
 
-    let (page, per_page) = pagination(params);
-    let result =
-        publications::list_opds_publications(page, per_page, PublicationOrder::Recent).await?;
+    pub async fn index(
+        headers: HeaderMap,
+        Query(params): Query<PaginationParams>,
+    ) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
 
-    Ok(acquisition_feed(
-        "Recent books",
-        "/opdsv1/publications/recent",
-        page,
-        per_page,
-        result,
-    )
-    .into_response())
+        let (page, per_page) = pagination(params);
+        let result = publication_repository::list_opds_publications(
+            page,
+            per_page,
+            PublicationOrder::Recent,
+        )
+        .await?;
+
+        Ok(acquisition_feed(
+            "Recent books",
+            "/opdsv1/publications/recent",
+            page,
+            per_page,
+            result,
+        )
+        .into_response())
+    }
 }
 
-pub async fn authors_feed(headers: HeaderMap) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
+pub mod authors {
+    use super::*;
 
-    let authors = publications::list_authors().await?;
-    let updated_at = Utc::now();
-    let entries = authors
-        .iter()
-        .map(|author| {
-            let href = format!("/opdsv1/authors/{}", author_key_segment(&author.key));
-            let book_label = if author.publication_count == 1 {
-                "book"
-            } else {
-                "books"
-            };
+    pub async fn index(headers: HeaderMap) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
 
-            NavigationEntry::new(
-                &author.name,
-                &href,
-                ACQUISITION_FEED_MEDIA_TYPE,
-                "subsection",
-                &format!("{} {book_label}.", author.publication_count),
-            )
-        })
-        .collect::<Vec<_>>();
-    Ok(view(
-        "opds_v1.navigation",
-        data! {
-            id => stable_id("/opdsv1/authors"),
-            title => "Authors",
-            self_href => "/opdsv1/authors",
-            updated => format_datetime(updated_at),
-            entries,
-            navigation_feed_media_type => NAVIGATION_FEED_MEDIA_TYPE,
-        },
-    )
-    .with_header(header::CONTENT_TYPE, NAVIGATION_FEED_MEDIA_TYPE)
-    .into_response())
-}
+        let authors = publication_repository::list_authors().await?;
+        let updated_at = Utc::now();
+        let entries = authors
+            .iter()
+            .map(|author| {
+                let href = format!("/opdsv1/authors/{}", author_key_segment(&author.key));
+                let book_label = if author.publication_count == 1 {
+                    "book"
+                } else {
+                    "books"
+                };
 
-pub async fn author_publications_feed(
-    headers: HeaderMap,
-    Path(author_key): Path<String>,
-    Query(params): Query<PaginationParams>,
-) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
+                NavigationEntry::new(
+                    &author.name,
+                    &href,
+                    ACQUISITION_FEED_MEDIA_TYPE,
+                    "subsection",
+                    &format!("{} {book_label}.", author.publication_count),
+                )
+            })
+            .collect::<Vec<_>>();
+        Ok(view(
+            "opds_v1.navigation",
+            data! {
+                id => stable_id("/opdsv1/authors"),
+                title => "Authors",
+                self_href => "/opdsv1/authors",
+                updated => format_datetime(updated_at),
+                entries,
+                navigation_feed_media_type => NAVIGATION_FEED_MEDIA_TYPE,
+            },
+        )
+        .with_header(header::CONTENT_TYPE, NAVIGATION_FEED_MEDIA_TYPE)
+        .into_response())
+    }
 
-    let author_key = author_key.trim().to_lowercase();
-    let author_name = publications::find_author_name(&author_key)
-        .await?
-        .or_abort(StatusCode::NOT_FOUND)?;
+    pub async fn show(
+        headers: HeaderMap,
+        Path(author_key): Path<String>,
+        Query(params): Query<PaginationParams>,
+    ) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
 
-    let (page, per_page) = pagination(params);
-    let result =
-        publications::list_opds_publications_by_author(&author_key, page, per_page).await?;
-    let base_path = format!("/opdsv1/authors/{}", author_key_segment(&author_key));
-    Ok(acquisition_feed(
-        &format!("Books by {author_name}"),
-        &base_path,
-        page,
-        per_page,
-        result,
-    )
-    .into_response())
-}
+        let author_key = author_key.trim().to_lowercase();
+        let author_name = publication_repository::find_author_name(&author_key)
+            .await?
+            .or_abort(StatusCode::NOT_FOUND)?;
 
-pub async fn publication_document(
-    headers: HeaderMap,
-    Path(publication_id): Path<Uuid>,
-) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
-
-    let publication = publications::find_publication_by_id(publication_id)
-        .await?
-        .or_abort(StatusCode::NOT_FOUND)?;
-    Ok(view(
-        "opds_v1.entry",
-        data! {
-            publication => PublicationEntry::from_detail(&publication),
-            entry_media_type => ENTRY_MEDIA_TYPE,
-            acquisition_rel => ACQUISITION_REL,
-            image_rel => IMAGE_REL,
-            thumbnail_rel => THUMBNAIL_REL,
-        },
-    )
-    .with_header(header::CONTENT_TYPE, ENTRY_MEDIA_TYPE)
-    .into_response())
+        let (page, per_page) = pagination(params);
+        let result =
+            publication_repository::list_opds_publications_by_author(&author_key, page, per_page)
+                .await?;
+        let base_path = format!("/opdsv1/authors/{}", author_key_segment(&author_key));
+        Ok(acquisition_feed(
+            &format!("Books by {author_name}"),
+            &base_path,
+            page,
+            per_page,
+            result,
+        )
+        .into_response())
+    }
 }
 
 fn acquisition_feed(

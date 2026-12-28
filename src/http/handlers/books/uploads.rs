@@ -9,13 +9,14 @@ use laravel::{
 use serde::Serialize;
 
 use crate::{
-    handlers::nav::NavView,
     ingest::{self, IngestError},
     models::user::User,
     permissions::Permission,
     repositories::user_permissions,
     state::AppState,
 };
+
+use super::NavView;
 
 #[derive(Serialize)]
 struct UploadSummary {
@@ -33,9 +34,9 @@ struct UploadResult {
     message: String,
 }
 
-pub async fn upload_form(auth: Auth<User>) -> laravel::Result<Response> {
+pub async fn create(auth: Auth<User>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/signin").into_response());
+        return Ok(Redirect::to("/login").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationUpload)?;
@@ -54,13 +55,13 @@ pub async fn upload_form(auth: Auth<User>) -> laravel::Result<Response> {
     .into_response())
 }
 
-pub async fn upload(
+pub async fn store(
     state: Inject<AppState>,
     auth: Auth<User>,
     mut multipart: Multipart,
 ) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/signin").into_response());
+        return Ok(Redirect::to("/login").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     permissions.require(Permission::PublicationUpload)?;

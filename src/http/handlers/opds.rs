@@ -12,7 +12,7 @@ use crate::{
         ContributorRole, DEFAULT_PAGE_SIZE, OpdsPublicationSummary, PaginatedResult,
         PublicationDetail,
     },
-    repositories::publications::{self, PublicationOrder},
+    repositories::publications::{self as publication_repository, PublicationOrder},
 };
 
 use super::{author_key_segment, require_opds_basic_auth};
@@ -25,7 +25,7 @@ pub struct PaginationParams {
     per_page: Option<i64>,
 }
 
-pub async fn root(headers: HeaderMap) -> laravel::Result<Response> {
+pub async fn show(headers: HeaderMap) -> laravel::Result<Response> {
     require_opds_basic_auth(&headers).await?;
 
     let feed = OpdsFeed {
@@ -45,110 +45,128 @@ pub async fn root(headers: HeaderMap) -> laravel::Result<Response> {
     Ok(Json(feed).with_header(header::CONTENT_TYPE, OPDS_FEED_MEDIA_TYPE))
 }
 
-pub async fn publications_feed(
-    headers: HeaderMap,
-    Query(params): Query<PaginationParams>,
-) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
+pub mod publications {
+    use super::*;
 
-    let page = params.page.unwrap_or(1);
-    let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
-    let result =
-        publications::list_opds_publications(page, per_page, PublicationOrder::Title).await?;
+    pub async fn index(
+        headers: HeaderMap,
+        Query(params): Query<PaginationParams>,
+    ) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
 
-    Ok(render_publications_feed(
-        "All books",
-        "/opds/publications",
-        page,
-        per_page,
-        result,
-    ))
+        let page = params.page.unwrap_or(1);
+        let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
+        let result =
+            publication_repository::list_opds_publications(page, per_page, PublicationOrder::Title)
+                .await?;
+
+        Ok(render_publications_feed(
+            "All books",
+            "/opds/publications",
+            page,
+            per_page,
+            result,
+        ))
+    }
+
+    pub async fn show(
+        headers: HeaderMap,
+        Path(publication_id): Path<Uuid>,
+    ) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
+
+        let publication = publication_repository::find_publication_by_id(publication_id)
+            .await?
+            .or_abort(StatusCode::NOT_FOUND)?;
+        let document = publication_document_body(&publication);
+        Ok(Json(document).with_header(header::CONTENT_TYPE, OPDS_PUBLICATION_MEDIA_TYPE))
+    }
 }
 
-pub async fn recent_publications_feed(
-    headers: HeaderMap,
-    Query(params): Query<PaginationParams>,
-) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
+pub mod recent_publications {
+    use super::*;
 
-    let page = params.page.unwrap_or(1);
-    let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
-    let result =
-        publications::list_opds_publications(page, per_page, PublicationOrder::Recent).await?;
+    pub async fn index(
+        headers: HeaderMap,
+        Query(params): Query<PaginationParams>,
+    ) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
 
-    Ok(render_publications_feed(
-        "Recent books",
-        "/opds/publications/recent",
-        page,
-        per_page,
-        result,
-    ))
+        let page = params.page.unwrap_or(1);
+        let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
+        let result = publication_repository::list_opds_publications(
+            page,
+            per_page,
+            PublicationOrder::Recent,
+        )
+        .await?;
+
+        Ok(render_publications_feed(
+            "Recent books",
+            "/opds/publications/recent",
+            page,
+            per_page,
+            result,
+        ))
+    }
 }
 
-pub async fn authors_feed(headers: HeaderMap) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
+pub mod authors {
+    use super::*;
 
-    let authors = publications::list_authors().await?;
-    let navigation = authors
-        .into_iter()
-        .map(|author| {
-            NavLink::new(
-                &format!("/opds/authors/{}", author_key_segment(&author.key)),
-                &author.name,
-            )
-        })
-        .collect();
+    pub async fn index(headers: HeaderMap) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
 
-    let feed = OpdsFeed {
-        metadata: FeedMetadata {
-            title: "Authors".to_owned(),
-            number_of_items: None,
-        },
-        links: vec![self_link("/opds/authors")],
-        navigation: Some(navigation),
-        publications: None,
-    };
+        let authors = publication_repository::list_authors().await?;
+        let navigation = authors
+            .into_iter()
+            .map(|author| {
+                NavLink::new(
+                    &format!("/opds/authors/{}", author_key_segment(&author.key)),
+                    &author.name,
+                )
+            })
+            .collect();
 
-    Ok(Json(feed).with_header(header::CONTENT_TYPE, OPDS_FEED_MEDIA_TYPE))
-}
+        let feed = OpdsFeed {
+            metadata: FeedMetadata {
+                title: "Authors".to_owned(),
+                number_of_items: None,
+            },
+            links: vec![self_link("/opds/authors")],
+            navigation: Some(navigation),
+            publications: None,
+        };
 
-pub async fn author_publications_feed(
-    headers: HeaderMap,
-    Path(author_key): Path<String>,
-    Query(params): Query<PaginationParams>,
-) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
+        Ok(Json(feed).with_header(header::CONTENT_TYPE, OPDS_FEED_MEDIA_TYPE))
+    }
 
-    let author_key = author_key.trim().to_lowercase();
-    let author_name = publications::find_author_name(&author_key)
-        .await?
-        .or_abort(StatusCode::NOT_FOUND)?;
+    pub async fn show(
+        headers: HeaderMap,
+        Path(author_key): Path<String>,
+        Query(params): Query<PaginationParams>,
+    ) -> laravel::Result<Response> {
+        require_opds_basic_auth(&headers).await?;
 
-    let page = params.page.unwrap_or(1);
-    let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
-    let result =
-        publications::list_opds_publications_by_author(&author_key, page, per_page).await?;
+        let author_key = author_key.trim().to_lowercase();
+        let author_name = publication_repository::find_author_name(&author_key)
+            .await?
+            .or_abort(StatusCode::NOT_FOUND)?;
 
-    Ok(render_publications_feed(
-        &format!("Books by {author_name}"),
-        &format!("/opds/authors/{}", author_key_segment(&author_key)),
-        page,
-        per_page,
-        result,
-    ))
-}
+        let page = params.page.unwrap_or(1);
+        let per_page = params.per_page.unwrap_or(DEFAULT_PAGE_SIZE);
+        let result =
+            publication_repository::list_opds_publications_by_author(&author_key, page, per_page)
+                .await?;
 
-pub async fn publication_document(
-    headers: HeaderMap,
-    Path(publication_id): Path<Uuid>,
-) -> laravel::Result<Response> {
-    require_opds_basic_auth(&headers).await?;
-
-    let publication = publications::find_publication_by_id(publication_id)
-        .await?
-        .or_abort(StatusCode::NOT_FOUND)?;
-    let document = publication_document_body(&publication);
-    Ok(Json(document).with_header(header::CONTENT_TYPE, OPDS_PUBLICATION_MEDIA_TYPE))
+        Ok(render_publications_feed(
+            &format!("Books by {author_name}"),
+            &format!("/opds/authors/{}", author_key_segment(&author_key)),
+            page,
+            per_page,
+            result,
+        ))
+    }
 }
 
 fn render_publications_feed(

@@ -7,16 +7,17 @@ use laravel::{
 use serde_json::json;
 
 use crate::{
-    handlers::nav::NavView,
     models::user::User,
     repositories::{publications, user_permissions},
 };
+
+use super::nav::NavView;
 
 use super::{author_key_segment, books::book_cards};
 
 pub async fn index(auth: Auth<User>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/signin").into_response());
+        return Ok(Redirect::to("/login").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);
@@ -42,7 +43,7 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Response> {
 
 pub async fn show(Path(author_key): Path<String>, auth: Auth<User>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/signin").into_response());
+        return Ok(Redirect::to("/login").into_response());
     };
     let permissions = user_permissions::permission_set_for_user(user.id).await?;
     let nav = NavView::from_permissions(&permissions);

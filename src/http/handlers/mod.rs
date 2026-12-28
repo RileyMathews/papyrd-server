@@ -1,13 +1,13 @@
 pub mod admin;
 pub mod assets;
-pub mod auth;
 pub mod authors;
 pub mod books;
 pub mod kosync;
-pub mod nav;
+mod nav;
 pub mod opds;
 pub mod opds_v1;
-pub mod upload;
+pub mod registrations;
+pub mod sessions;
 
 use laravel::http::{HeaderMap, StatusCode, header};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};

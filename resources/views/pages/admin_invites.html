@@ -65,7 +65,8 @@
         <td><small>{{ invite.created_by }}</small></td>
         <td><small>{{ invite.expires_at }}</small></td>
         <td>
-          <form method="post" action="/admin/invites/{{ invite.id }}/expire" class="form-flush">
+          <form method="post" action="/admin/invites/{{ invite.id }}" class="form-flush">
+            <input type="hidden" name="_method" value="DELETE" />
             {{ csrf_field() }}
             <button type="submit" class="secondary">Expire</button>
           </form>
