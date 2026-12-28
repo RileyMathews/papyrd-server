@@ -1,24 +1,9 @@
-use laravel::{Application, foundation::ApplicationBuilder, testing::MakesHttpRequests};
+use laravel::{foundation::ApplicationBuilder, testing::MakesHttpRequests};
 use serde_json::json;
-
-use super::{protocols, web};
-use crate::{
-    auth::BrowserUsers,
-    config::{Config, configure_browser_sessions},
-    http::middleware,
-    state::AppState,
-};
 
 #[tokio::test]
 async fn protocol_routes_keep_their_unauthorized_responses() {
-    let app = Application::configure()
-        .with_routing(|routing, _| {
-            routing.web(web::routes);
-            routing.routes(protocols::routes);
-        })
-        .with_middleware(|config, _| middleware::configure(config))
-        .try_create()
-        .unwrap();
+    let app = browser_app().create();
 
     for (path, accept) in [
         ("/opds", "application/opds+json"),
@@ -81,21 +66,7 @@ async fn login_form_posts_with_the_browser_session_token() {
 
 #[tokio::test]
 async fn browser_resource_forms_dispatch_with_the_spoofed_method_and_check_csrf() {
-    let storage_root = std::env::temp_dir().join(format!("papyrd-routes-{}", uuid::Uuid::new_v4()));
-    let state = AppState::new(Config {
-        database_url: String::new(),
-        ingest_root: storage_root.join("ingest"),
-        storage_root: storage_root.clone(),
-        disable_signup_after_first_user: true,
-        invite_expiration_seconds: 86_400,
-    })
-    .unwrap();
-    let app = browser_app()
-        .with_services(move |services| {
-            services.instance(state);
-        })
-        .try_create()
-        .unwrap();
+    let app = browser_app().create();
 
     let page = app.get("/login").await;
     let html = page.text();
@@ -126,27 +97,10 @@ async fn browser_resource_forms_dispatch_with_the_spoofed_method_and_check_csrf(
             .await
             .assert_redirect_to("/login");
     }
-
-    std::fs::remove_dir(storage_root.join("media")).unwrap();
-    std::fs::remove_dir(storage_root).unwrap();
 }
 
 fn browser_app() -> ApplicationBuilder {
-    Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_env("PAPYRD_SESSION_SECRET", "test-only-secret")
-        .with_config(configure_browser_sessions)
-        .with_services(|services| {
-            services.singleton(async |_| Ok(BrowserUsers));
-        })
-        .with_auth(|auth, _| {
-            auth.discover(env!("CARGO_CRATE_NAME"))
-                .session::<BrowserUsers>();
-        })
-        .with_routing(|routing, _| {
-            routing.web(web::routes);
-        })
-        .with_middleware(|config, _| middleware::configure(config))
+    crate::testing::configure().with_env("DATABASE_URL", "postgres://localhost/papyrd_unused")
 }
 
 fn csrf_token(html: &str) -> &str {

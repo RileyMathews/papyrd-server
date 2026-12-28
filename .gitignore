@@ -1,4 +1,6 @@
 /target
 /storage
 /test data/
+/.env
+/.env.testing
 .plans

@@ -9,10 +9,10 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
+    config::Papyrd,
     models::{signup_invite::SignupInvite, user::User},
     permissions::{Permission, PermissionSet},
     repositories::user_permissions,
-    state::AppState,
 };
 
 use super::nav::NavView;
@@ -230,7 +230,6 @@ pub mod invites {
 
     pub async fn store(
         Authenticated(user): Authenticated<User>,
-        state: Inject<AppState>,
         request: Request,
     ) -> laravel::Result<Redirect> {
         invite_permissions(&user).await?;
@@ -240,9 +239,8 @@ pub mod invites {
             .as_deref()
             .map(str::trim)
             .filter(|note| !note.is_empty());
-        let expires_at = laravel::now().checked_add(std::time::Duration::from_secs(
-            state.invite_expiration_seconds() as u64,
-        ))?;
+        let expires_at =
+            laravel::now().checked_add(laravel::config().section::<Papyrd>().invite_lifetime)?;
         create!(SignupInvite {
             invite_key: Uuid::new_v4().simple().to_string(),
             note,

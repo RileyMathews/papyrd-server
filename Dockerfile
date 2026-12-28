@@ -6,7 +6,7 @@ COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY database/migrations ./database/migrations
 
-RUN cargo build --release --locked --bins
+RUN cargo build --release --locked --bin papyrd
 
 FROM debian:bookworm-slim
 
@@ -23,7 +23,6 @@ RUN apt-get update \
     && install -d -o nonroot -g nonroot /app/storage /app/ingest
 
 COPY --from=builder /app/target/release/papyrd /app/papyrd
-COPY --from=builder /app/target/release/ingest /usr/local/bin/ingest
 COPY public ./public
 COPY resources/views ./resources/views
 COPY --chmod=755 web-entrypoint.sh /usr/local/bin/web-entrypoint.sh

@@ -4,7 +4,7 @@ set -eu
 case "${1:-}" in
     /app/ingest|/usr/local/bin/ingest)
         shift
-        exec /usr/local/bin/ingest "$@"
+        exec /app/papyrd ingest:watch "$@"
         ;;
     ""|serve)
         /app/papyrd migrate --force

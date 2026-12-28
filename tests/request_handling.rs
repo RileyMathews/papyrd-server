@@ -3,13 +3,13 @@ use std::io::{Cursor, Write};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::{Application, http::client::Attachment, testing::MakesHttpRequests};
 use papyrd::{
-    app,
     auth::kosync_userkey,
     domain::reading_progress::ReadingProgress,
     kosync_hash::partial_md5,
     models::{publication::Publication, signup_invite::SignupInvite, user::User},
     permissions::Permission,
     repositories::user_permissions,
+    testing,
 };
 use serde_json::json;
 
@@ -247,10 +247,7 @@ fn example_epub() -> laravel::Result<Vec<u8>> {
 }
 
 fn test_app() -> laravel::Result<Application> {
-    Ok(app::configure()?
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .refresh_database()
-        .try_create()?)
+    Ok(testing::configure().refresh_database().try_create()?)
 }
 
 async fn user(app: &Application, username: &str) -> laravel::Result<User> {

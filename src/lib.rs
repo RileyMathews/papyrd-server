@@ -8,9 +8,9 @@ pub mod epub;
 pub mod http;
 pub mod ingest;
 pub mod kosync_hash;
-pub mod migration;
 pub mod models;
 pub mod permissions;
 pub mod repositories;
 pub mod routes;
-pub mod state;
+#[doc(hidden)]
+pub mod testing;
