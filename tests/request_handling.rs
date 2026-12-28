@@ -1,12 +1,15 @@
 use std::io::{Cursor, Write};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use laravel::{Application, http::client::Attachment, testing::MakesHttpRequests};
+use laravel::{
+    Application, http::client::Attachment, storage, stream::TryStreamExt,
+    testing::MakesHttpRequests,
+};
 use papyrd::{
     auth::kosync_userkey,
     domain::reading_progress::ReadingProgress,
     kosync_hash::partial_md5,
-    models::{publication::Publication, signup_invite::SignupInvite, user::User},
+    models::{asset::Asset, publication::Publication, signup_invite::SignupInvite, user::User},
     permissions::Permission,
     repositories::user_permissions,
     testing,
@@ -17,6 +20,7 @@ use serde_json::json;
 #[ignore = "requires a PostgreSQL test DATABASE_URL with permission to create databases"]
 async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::Result<()> {
     let app = test_app()?;
+    let media = app.scope(async || storage::fake("media")).await?;
     app.get("/register")
         .await
         .assert_ok()
@@ -114,7 +118,7 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
     let document = partial_md5(&epub);
     app.post("/books")
         .acting_as(&admin)
-        .attach("files[]", Attachment::from_data(epub, "first.epub"))
+        .attach("files[]", Attachment::from_data(epub.clone(), "first.epub"))
         .attach("files[]", Attachment::from_data("not a zip", "second.epub"))
         .attach("epub", Attachment::from_data("not a zip", "legacy.epub"))
         .await
@@ -130,6 +134,22 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
     let book = app
         .scope(async || Publication::query().first_or_fail().await)
         .await?;
+    let cover = app
+        .scope(async || {
+            Asset::query()
+                .filter(Asset::publication_id.eq(book.id) & Asset::kind.eq("cover_image"))
+                .first_or_fail()
+                .await
+        })
+        .await?;
+    let epub_path = format!("epubs/{}.epub", book.id);
+    app.scope(async || {
+        media.assert_contents(&epub_path, &epub).await;
+        media
+            .assert_contents(&cover.storage_path, COVER_BYTES)
+            .await;
+    })
+    .await;
     app.get("/books")
         .acting_as(&admin)
         .await
@@ -167,11 +187,56 @@ async fn browser_forms_register_users_and_handle_repeated_fields() -> laravel::R
         .await
         .assert_ok()
         .assert_download("first.epub");
+    app.get(format!("{book_url}/cover"))
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png");
     app.delete(&book_url)
         .acting_as(&admin)
         .await
         .assert_redirect_to("/books");
+    app.scope(async || {
+        media.assert_missing(&epub_path).await;
+        media.assert_missing(&cover.storage_path).await;
+    })
+    .await;
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a PostgreSQL test DATABASE_URL with permission to create databases"]
+async fn upload_removes_epub_if_cover_cannot_be_written() -> laravel::Result<()> {
+    let app = test_app()?;
+    let media = app.scope(async || storage::fake("media")).await?;
+    app.scope(async || {
+        media
+            .put("covers", "a file blocking the covers directory")
+            .await
+    })
+    .await?;
+    app.post("/register")
+        .form([("username", "Admin"), ("password", "secret")])
+        .await
+        .assert_redirect_to("/");
+    let admin = user(&app, "admin").await?;
+
+    app.post("/books")
+        .acting_as(&admin)
+        .attach(
+            "files[]",
+            Attachment::from_data(example_epub()?, "book.epub"),
+        )
+        .await
+        .assert_status(500);
+
+    app.scope(async || {
+        assert!(media.directory_exists("epubs").await?);
+        assert!(media.files("epubs").try_next().await?.is_none());
+        assert!(!Publication::query().exists().await?);
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -228,6 +293,8 @@ async fn catalog_and_sync_routes_keep_their_protocol_responses() -> laravel::Res
     Ok(())
 }
 
+const COVER_BYTES: &[u8] = b"\x89PNG\r\n\x1a\nminimal-png-probe";
+
 fn example_epub() -> laravel::Result<Vec<u8>> {
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
@@ -241,8 +308,12 @@ fn example_epub() -> laravel::Result<Vec<u8>> {
         <dc:identifier>urn:test:request-handling</dc:identifier>
         <dc:title>Request Test Book</dc:title>
         <dc:creator>Jane Doe</dc:creator>
-    </metadata></package>"#,
+        </metadata><manifest>
+        <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
+        </manifest></package>"#,
     )?;
+    archive.start_file("cover.png", options)?;
+    archive.write_all(COVER_BYTES)?;
     Ok(archive.finish()?.into_inner())
 }
 

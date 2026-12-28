@@ -8,7 +8,6 @@ use laravel::{
 use sha2::{Digest, Sha256};
 
 pub(crate) struct Papyrd {
-    pub media_root: PathBuf,
     pub ingest_root: PathBuf,
     pub disable_signup_after_first_user: bool,
     pub invite_lifetime: Duration,
@@ -71,9 +70,8 @@ pub(crate) fn configure(config: &mut Config, env: &Env) {
     );
     config
         .filesystems
-        .add_disk("media", LocalDisk::new(media_root.clone()));
+        .add_disk("media", LocalDisk::new(media_root));
     config.set(Papyrd {
-        media_root: config.app.base_path.join(media_root),
         ingest_root: config.app.base_path.join(ingest_root),
         disable_signup_after_first_user,
         invite_lifetime,

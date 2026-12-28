@@ -100,7 +100,7 @@ async fn upload_result_for_file(file: UploadedFile) -> laravel::Result<UploadRes
         )
     } else {
         let bytes = file.bytes().await?;
-        match ingest::ingest_epub(Some(original_filename), &bytes).await {
+        match ingest::ingest_epub(Some(original_filename), bytes).await {
             Ok(ingested) => (
                 Some(ingested.title),
                 UploadStatus::Uploaded,
