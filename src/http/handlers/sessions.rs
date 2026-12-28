@@ -12,10 +12,10 @@ use super::books;
 #[validate(anyone, form = "login")]
 pub struct LoginForm {
     #[validate(required.message("Enter your username."))]
-    username: String,
+    username: Option<String>,
     // Existing Argon2 accounts may still have passwords longer than bcrypt accepts.
     #[validate(required.message("Enter your password."))]
-    password: String,
+    password: Option<String>,
 }
 
 #[laravel::auth::page(login)]
@@ -34,11 +34,12 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
         Err(ValidationError::Failed(error)) => return Err(error),
     };
 
-    let Some(normalized_username) = auth::normalize_username(&form.username) else {
+    let Some(normalized_username) = form.username.as_deref().and_then(auth::normalize_username)
+    else {
         let errors = InvalidInput::new().with("username", "Enter your username.");
         return Ok(signin_error(&request, errors));
     };
-    let password = form.password.trim();
+    let password = form.password.as_deref().unwrap_or_default().trim();
     if password.is_empty() {
         let errors = InvalidInput::new().with("password", "Enter your password.");
         return Ok(signin_error(&request, errors));

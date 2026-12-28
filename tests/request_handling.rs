@@ -393,6 +393,7 @@ async fn catalog_and_sync_routes_keep_their_protocol_responses() -> laravel::Res
 
     for (document, progress, percentage, code) in [
         ("", "1", 0.5, 2004),
+        ("  ", "1", 0.5, 2004),
         ("test", "", 0.5, 2003),
         ("test", "1", 1.5, 2003),
     ] {
@@ -408,17 +409,32 @@ async fn catalog_and_sync_routes_keep_their_protocol_responses() -> laravel::Res
     app.put("/syncs/progress")
         .header("x-auth-user", "reader")
         .header("x-auth-key", &key)
-        .json(json!({ "document": "test", "progress": "1", "percentage": 0.5, "device": "reader" }))
+        .json(json!(["test", "1", 0.5, "reader", null]))
+        .await
+        .assert_status(422)
+        .assert_header("content-type", "application/vnd.koreader.v1+json")
+        .assert_exact_json(json!({ "code": 2003, "message": "Invalid request" }));
+
+    app.put("/syncs/progress")
+        .header("x-auth-user", "reader")
+        .header("x-auth-key", &key)
+        .json(json!({ "document": " test ", "progress": " 1 ", "percentage": 0.5, "device": " reader ", "device_id": " id " }))
         .header("content-type", "application/vnd.koreader.v1+json")
         .await
         .assert_ok()
-        .assert_json(json!({ "document": "test" }));
-    app.get("/syncs/progress/test")
+        .assert_json(json!({ "document": " test " }));
+    app.get("/syncs/progress/%20test%20")
         .header("x-auth-user", "reader")
         .header("x-auth-key", &key)
         .await
         .assert_ok()
-        .assert_json(json!({ "document": "test", "progress": "1", "percentage": 0.5 }));
+        .assert_json(json!({
+            "document": " test ",
+            "progress": " 1 ",
+            "percentage": 0.5,
+            "device": " reader ",
+            "device_id": " id ",
+        }));
     Ok(())
 }
 
