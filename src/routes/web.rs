@@ -5,9 +5,12 @@ use laravel::{
     routing::{Action, resource},
 };
 
-use crate::http::handlers::{
-    admin::{invites, permissions, users},
-    assets, authors, books, registrations, sessions,
+use crate::http::{
+    guards::MediaAuth,
+    handlers::{
+        admin::{invites, permissions, users},
+        assets, authors, books, registrations, sessions,
+    },
 };
 
 pub fn routes(route: &mut Router) {
@@ -24,8 +27,12 @@ pub fn routes(route: &mut Router) {
             resource!(invites::{index, store, destroy});
         });
     });
-    route.get("/books/{book}/cover", assets::covers::show);
-    route.get("/books/{book}/download", assets::downloads::show);
+    route
+        .middleware(Authenticate::via::<MediaAuth>())
+        .group(|route| {
+            route.get("/books/{book}/cover", assets::covers::show);
+            route.get("/books/{book}/download", assets::downloads::show);
+        });
 
     route.get("/register", registrations::create);
     route.post("/register", registrations::store);

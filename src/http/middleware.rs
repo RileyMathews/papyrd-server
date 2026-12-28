@@ -1,25 +1,9 @@
 use laravel::http::{
-    Method, Middleware, MiddlewareConfig, Next, Request, Response, StatusCode, header,
+    Method, Middleware, MiddlewareConfig, Next, Request, Response,
     middleware::{
         ConvertEmptyStringsToNull, SecurityHeaders, SpoofMethods, Timeout, TrimStrings, TrustHosts,
     },
 };
-
-pub(crate) struct OpdsBasicAuth;
-
-impl Middleware for OpdsBasicAuth {
-    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        if crate::auth::basic_auth_user(request.headers().get(header::AUTHORIZATION))
-            .await?
-            .is_none()
-        {
-            return Err(laravel::abort(StatusCode::UNAUTHORIZED)
-                .with_header(header::WWW_AUTHENTICATE, "Basic realm=\"Papyrd\""));
-        }
-
-        Ok(next.run(request).await)
-    }
-}
 
 pub(crate) fn configure(middleware: &mut MiddlewareConfig) {
     middleware

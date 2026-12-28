@@ -2,6 +2,8 @@ use laravel::{Application, foundation::ApplicationBuilder};
 
 use crate::{auth::BrowserUsers, config, console, http, routes};
 
+use http::guards::{GuardError, KosyncAuth, MediaAuth, OpdsBasicAuth};
+
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
@@ -10,6 +12,9 @@ pub fn configure() -> ApplicationBuilder {
         .with_migrations(migrations())
         .with_services(|services| {
             services.singleton(async |_| Ok(BrowserUsers));
+            services.singleton(async |_| Ok(OpdsBasicAuth));
+            services.singleton(async |_| Ok(KosyncAuth));
+            services.singleton(async |_| Ok(MediaAuth));
         })
         .with_commands(|commands, _| {
             commands.add::<console::reset_password>();
@@ -24,6 +29,9 @@ pub fn configure() -> ApplicationBuilder {
             routing.routes(routes::protocols::routes);
         })
         .with_middleware(|middleware, _| http::middleware::configure(middleware))
+        .with_errors(|errors, _| {
+            errors.render(|error: &GuardError, _, _| Some(error.response()));
+        })
         .with_views(|views, _| {
             views.engine("xml", laravel::view::MiniJinja::new());
         })

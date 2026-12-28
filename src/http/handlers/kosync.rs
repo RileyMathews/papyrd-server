@@ -1,16 +1,13 @@
 use laravel::{
-    http::{HeaderMap, header},
+    http::header,
     prelude::*,
     validation::{Validate, ValidationError},
 };
 use serde::Serialize;
 
-use crate::{auth, domain::reading_progress::ReadingProgress, models::user::User};
+use crate::{domain::reading_progress::ReadingProgress, models::user::User};
 
 const KOSYNC_MEDIA_TYPE: &str = "application/vnd.koreader.v1+json";
-const KOSYNC_AUTH_USER_HEADER: &str = "x-auth-user";
-const KOSYNC_AUTH_KEY_HEADER: &str = "x-auth-key";
-
 const ERROR_UNAUTHORIZED_USER: u16 = 2001;
 const ERROR_INVALID_FIELDS: u16 = 2003;
 const ERROR_DOCUMENT_FIELD_MISSING: u16 = 2004;
@@ -80,26 +77,18 @@ pub mod registrations {
 pub mod authorizations {
     use super::*;
 
-    pub async fn show(headers: HeaderMap) -> laravel::Result<Response> {
-        if require_kosync_user(&headers).await?.is_none() {
-            return Ok(kosync_unauthorized_response());
-        }
-
-        Ok(kosync_json_response(
-            StatusCode::OK,
-            AuthorizeResponse { authorized: "OK" },
-        ))
+    pub async fn show() -> Response {
+        kosync_json_response(StatusCode::OK, AuthorizeResponse { authorized: "OK" })
     }
 }
 
 pub mod progress {
     use super::*;
 
-    pub async fn update(headers: HeaderMap, request: Request) -> laravel::Result<Response> {
-        let Some(user) = require_kosync_user(&headers).await? else {
-            return Ok(kosync_unauthorized_response());
-        };
-
+    pub async fn update(
+        Authenticated(user): Authenticated<User>,
+        request: Request,
+    ) -> laravel::Result<Response> {
         if !request.header(header::CONTENT_TYPE).is_some_and(is_json) {
             return Ok(invalid_fields(StatusCode::UNSUPPORTED_MEDIA_TYPE));
         }
@@ -139,13 +128,9 @@ pub mod progress {
     }
 
     pub async fn show(
-        headers: HeaderMap,
+        Authenticated(user): Authenticated<User>,
         Params(document): Params<String>,
     ) -> laravel::Result<Response> {
-        let Some(user) = require_kosync_user(&headers).await? else {
-            return Ok(kosync_unauthorized_response());
-        };
-
         if document.trim().is_empty() {
             return Ok(document_missing());
         }
@@ -176,14 +161,6 @@ pub mod health {
     }
 }
 
-async fn require_kosync_user(headers: &HeaderMap) -> laravel::Result<Option<User>> {
-    auth::kosync_auth_user(
-        headers.get(KOSYNC_AUTH_USER_HEADER),
-        headers.get(KOSYNC_AUTH_KEY_HEADER),
-    )
-    .await
-}
-
 fn is_json(content_type: &str) -> bool {
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
     media_type
@@ -212,7 +189,7 @@ fn invalid_fields(status: StatusCode) -> Response {
     )
 }
 
-fn kosync_unauthorized_response() -> Response {
+pub(in crate::http) fn unauthorized_response() -> Response {
     kosync_json_response(
         StatusCode::UNAUTHORIZED,
         ErrorResponse {
