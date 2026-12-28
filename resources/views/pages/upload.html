@@ -11,17 +11,17 @@
     metadata. Duplicate identifiers are skipped.
   </p>
 
-  {% if error %}
-  <article class="pico-background-red-150 pico-color-red-650">{{ error }}</article>
+  {% if submitted and not results %}
+  <article class="pico-background-red-150 pico-color-red-650">Choose one or more EPUB files to upload.</article>
   {% endif %}
 
-  <form method="post" action="/books" enctype="multipart/form-data">
+  <form method="post" action="{{ route("books::uploads::store") }}" enctype="multipart/form-data">
     {{ csrf_field() }}
     <label>
       EPUB files
       <input
         type="file"
-        name="epubs"
+        name="files[]"
         accept=".epub,application/epub+zip"
         multiple
       />
@@ -29,7 +29,7 @@
     <button type="submit">Upload EPUBs</button>
   </form>
 
-  {% if summary %}
+  {% if results %}
   <section aria-live="polite">
     <p>
       <mark class="pico-background-jade-150 pico-color-jade-650"
@@ -46,7 +46,7 @@
     {% for result in results %}
     <article>
       <header>
-        <strong>{{ result.status_label }}</strong>: {{ result.filename }}
+        <strong>{{ result.status }}</strong>: {{ result.filename }}
       </header>
       {% if result.title is not none %}
       <p>{{ result.title }}</p>

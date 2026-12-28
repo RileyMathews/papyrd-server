@@ -41,7 +41,8 @@ pub fn configure() -> laravel::Result<ApplicationBuilder> {
             commands.add::<console::reset_password>();
         })
         .with_auth(|auth, _| {
-            auth.session::<BrowserUsers>();
+            auth.discover(env!("CARGO_CRATE_NAME"))
+                .session::<BrowserUsers>();
         })
         .with_routing(|routing, _| {
             routing.web(routes::web::routes);

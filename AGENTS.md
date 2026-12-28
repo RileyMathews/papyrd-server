@@ -54,3 +54,6 @@ generated from the laravel cli but the current application does not always follo
 
 We are going to save bringing in the npm tooling for last if at all so do not bring in any of the npm tooling yet though.
 But still try to follow the frontend patterns everywhere we can.
+
+We still have some temporary migration specific code for things like databases and password migration. By the team we get to
+version 2.0.0 I want to have all of that temporary migration specific code gone.

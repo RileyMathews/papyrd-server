@@ -1,19 +1,11 @@
-use axum::{
-    extract::{Path, Query},
-    response::Redirect,
-};
-use axum_extra::extract::Form;
 use laravel::{
-    auth::Auth,
-    container::Inject,
-    db::{self, values},
-    http::{IntoResponse, Response},
+    db::{self, FromRow, values},
     model::create,
+    prelude::*,
     time::Timestamp,
-    view::{data, view},
+    view::View,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
@@ -28,35 +20,29 @@ use super::nav::NavView;
 pub mod users {
     use super::*;
 
-    pub async fn index(auth: Auth<User>) -> laravel::Result<Response> {
-        let Some(current_user) = auth.user().await? else {
-            return Ok(Redirect::to("/login").into_response());
-        };
+    #[derive(FromRow, Serialize)]
+    struct ListedUser {
+        id: Uuid,
+        username: String,
+        created_at: Timestamp,
+    }
+
+    pub async fn index(Authenticated(current_user): Authenticated<User>) -> laravel::Result<View> {
         let current_permissions =
             user_permissions::permission_set_for_user(current_user.id).await?;
         current_permissions.require(Permission::UserPermissionsEdit)?;
         let nav = NavView::from_permissions(&current_permissions);
 
-        let users = User::query()
+        let users = db::table("users")
+            .select((User::id, User::username, User::created_at))
             .order_by(db::raw!("lower(username)").asc())
             .order_by(User::created_at.asc())
-            .get()
+            .get::<ListedUser>()
             .await?;
-        let users: Vec<_> = users
-            .into_iter()
-            .map(|user| {
-                json!({
-                    "id": user.id,
-                    "username": user.username,
-                    "created_at": user.created_at.strftime("%Y-%m-%d").to_string(),
-                })
-            })
-            .collect();
         Ok(view(
             "pages.admin_users",
             data! { users, nav, active_nav => "admin" },
-        )
-        .into_response())
+        ))
     }
 }
 
@@ -71,32 +57,30 @@ pub mod permissions {
         checked: bool,
     }
 
-    #[derive(Deserialize)]
+    #[laravel::query]
     pub struct PermissionQuery {
         saved: Option<String>,
     }
 
-    #[derive(Deserialize)]
+    #[laravel::input]
+    #[validate(authenticated)]
     pub struct PermissionForm {
         #[serde(default)]
         permissions: Vec<String>,
     }
 
     pub async fn edit(
-        Path(user_id): Path<Uuid>,
+        Authenticated(current_user): Authenticated<User>,
+        Params(user_id): Params<Uuid>,
         Query(query): Query<PermissionQuery>,
-        auth: Auth<User>,
     ) -> laravel::Result<Response> {
-        let Some(current_user) = auth.user().await? else {
-            return Ok(Redirect::to("/login").into_response());
-        };
         let current_permissions =
             user_permissions::permission_set_for_user(current_user.id).await?;
         current_permissions.require(Permission::UserPermissionsEdit)?;
         let nav = NavView::from_permissions(&current_permissions);
 
         let Some(user) = User::find(user_id).await? else {
-            return Ok(Redirect::to("/admin/users").into_response());
+            return Ok(redirect!(users::index).status(303).into_response());
         };
         let active_permissions = user_permissions::permission_set_for_user(user.id).await?;
         let permission_options = permission_options(&active_permissions);
@@ -115,29 +99,25 @@ pub mod permissions {
     }
 
     pub async fn update(
-        Path(user_id): Path<Uuid>,
-        auth: Auth<User>,
-        Form(form): Form<PermissionForm>,
-    ) -> laravel::Result<Response> {
-        let Some(current_user) = auth.user().await? else {
-            return Ok(Redirect::to("/login").into_response());
-        };
+        Authenticated(current_user): Authenticated<User>,
+        Params(user_id): Params<Uuid>,
+        request: Request,
+    ) -> laravel::Result<Redirect> {
         let current_permissions =
             user_permissions::permission_set_for_user(current_user.id).await?;
         current_permissions.require(Permission::UserPermissionsEdit)?;
 
         if !User::query().filter(User::id.eq(user_id)).exists().await? {
-            return Ok(Redirect::to("/admin/users").into_response());
+            return Ok(redirect!(users::index).status(303));
         }
-        let permissions = parse_permissions(&form.permissions)?;
+        let permissions = submitted_permissions(&request).await?;
         if !user_permissions::set_permissions_for_user(user_id, &permissions, current_user.id)
             .await?
         {
-            return Ok(Redirect::to("/admin/users").into_response());
+            return Ok(redirect!(users::index).status(303));
         }
 
-        let location = format!("/admin/users/{user_id}/permissions/edit?saved=1");
-        Ok(Redirect::to(&location).into_response())
+        Ok(redirect!(edit, user = user_id, saved = 1).status(303))
     }
 
     fn permission_options(active_permissions: &PermissionSet) -> Vec<PermissionOptionView> {
@@ -151,6 +131,28 @@ pub mod permissions {
                 checked: active_permissions.contains(permission),
             })
             .collect()
+    }
+
+    async fn submitted_permissions(request: &Request) -> laravel::Result<Vec<Permission>> {
+        // A form opened before the upgrade can still submit repeated, unbracketed fields.
+        let legacy_values: Vec<_> = request
+            .content()
+            .filter(|_| {
+                request
+                    .header("content-type")
+                    .is_some_and(|value| value.starts_with("application/x-www-form-urlencoded"))
+            })
+            .into_iter()
+            .flat_map(|body| url::form_urlencoded::parse(body))
+            .filter(|(key, _)| key == "permissions")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        let values = if legacy_values.is_empty() {
+            request.validate::<PermissionForm>().await?.permissions
+        } else {
+            legacy_values
+        };
+        parse_permissions(&values)
     }
 
     fn parse_permissions(values: &[String]) -> laravel::Result<Vec<Permission>> {
@@ -168,66 +170,40 @@ pub mod permissions {
 
         Ok(permissions)
     }
-
-    #[cfg(test)]
-    mod tests {
-        use axum::{
-            body::Body,
-            extract::FromRequest,
-            http::{Request, header::CONTENT_TYPE},
-        };
-
-        use super::*;
-
-        #[tokio::test]
-        async fn permission_form_deserializes_single_checkbox_value() {
-            let request = Request::builder()
-                .method("POST")
-                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("permissions=user.permissions.edit"))
-                .unwrap();
-
-            let Form(form) = Form::<PermissionForm>::from_request(request, &())
-                .await
-                .unwrap();
-
-            assert_eq!(form.permissions, vec!["user.permissions.edit"]);
-        }
-    }
 }
 
 pub mod invites {
     use super::*;
 
-    #[derive(Serialize)]
-    struct InviteView {
+    #[derive(FromRow, Serialize)]
+    struct ListedInvite {
         id: Uuid,
-        link: String,
+        invite_key: String,
         note: Option<String>,
-        created_by: String,
-        expires_at: String,
+        created_by: Option<String>,
+        expires_at: Timestamp,
     }
 
-    #[derive(Deserialize)]
+    #[laravel::query]
     pub struct InvitesQuery {
         created: Option<String>,
         expired: Option<String>,
     }
 
-    #[derive(Deserialize)]
+    #[laravel::input]
+    #[validate(authenticated)]
     pub struct InviteForm {
         note: Option<String>,
     }
 
     pub async fn index(
+        Authenticated(user): Authenticated<User>,
         Query(query): Query<InvitesQuery>,
-        auth: Auth<User>,
-    ) -> laravel::Result<Response> {
-        let Some((_current_user, nav)) = invite_admin_context(&auth).await? else {
-            return Ok(Redirect::to("/login").into_response());
-        };
+    ) -> laravel::Result<View> {
+        let permissions = invite_permissions(&user).await?;
+        let nav = NavView::from_permissions(&permissions);
 
-        let rows = db::table("signup_invites")
+        let invites = db::table("signup_invites")
             .filter(SignupInvite::open())
             .left_join("users", SignupInvite::created_by_user_id.eq(User::id))
             .select((
@@ -235,21 +211,11 @@ pub mod invites {
                 SignupInvite::invite_key,
                 SignupInvite::note,
                 SignupInvite::expires_at,
-                User::username,
+                User::username.expr().alias("created_by"),
             ))
             .order_by(SignupInvite::created_at.desc())
-            .get::<(Uuid, String, Option<String>, Timestamp, Option<String>)>()
+            .get::<ListedInvite>()
             .await?;
-        let invites: Vec<_> = rows
-            .into_iter()
-            .map(|(id, key, note, expires_at, username)| InviteView {
-                id,
-                link: format!("/register?invite={key}"),
-                note,
-                created_by: username.unwrap_or_else(|| "Deleted user".to_owned()),
-                expires_at: expires_at.strftime("%Y-%m-%d %H:%M UTC").to_string(),
-            })
-            .collect();
         Ok(view(
             "pages.admin_invites",
             data! {
@@ -259,66 +225,52 @@ pub mod invites {
                 nav,
                 active_nav => "invites",
             },
-        )
-        .into_response())
+        ))
     }
 
     pub async fn store(
+        Authenticated(user): Authenticated<User>,
         state: Inject<AppState>,
-        auth: Auth<User>,
-        Form(form): Form<InviteForm>,
-    ) -> laravel::Result<Response> {
-        let Some((current_user, _nav)) = invite_admin_context(&auth).await? else {
-            return Ok(Redirect::to("/login").into_response());
-        };
-
-        let note = normalize_note(form.note.as_deref());
-        let expires_at = Timestamp::now().checked_add(std::time::Duration::from_secs(
+        request: Request,
+    ) -> laravel::Result<Redirect> {
+        invite_permissions(&user).await?;
+        let form: InviteForm = request.validate().await?;
+        let note = form
+            .note
+            .as_deref()
+            .map(str::trim)
+            .filter(|note| !note.is_empty());
+        let expires_at = laravel::now().checked_add(std::time::Duration::from_secs(
             state.invite_expiration_seconds() as u64,
         ))?;
         create!(SignupInvite {
             invite_key: Uuid::new_v4().simple().to_string(),
             note,
-            created_by_user_id: current_user.id,
+            created_by_user_id: user.id,
             expires_at,
         })
         .await?;
 
-        Ok(Redirect::to("/admin/invites?created=1").into_response())
+        Ok(redirect!(index, created = 1).status(303))
     }
 
     pub async fn destroy(
-        Path(invite_id): Path<Uuid>,
-        auth: Auth<User>,
-    ) -> laravel::Result<Response> {
-        let Some((_current_user, _nav)) = invite_admin_context(&auth).await? else {
-            return Ok(Redirect::to("/login").into_response());
-        };
+        Authenticated(user): Authenticated<User>,
+        Params(invite_id): Params<Uuid>,
+    ) -> laravel::Result<Redirect> {
+        invite_permissions(&user).await?;
 
         SignupInvite::query()
             .filter(SignupInvite::open() & SignupInvite::id.eq(invite_id))
             .update_values(values! { revoked_at: db::raw!("now()") })
             .await?;
 
-        Ok(Redirect::to("/admin/invites?expired=1").into_response())
+        Ok(redirect!(index, expired = 1).status(303))
     }
 
-    async fn invite_admin_context(auth: &Auth<User>) -> laravel::Result<Option<(User, NavView)>> {
-        let Some(current_user) = auth.user().await? else {
-            return Ok(None);
-        };
-        let current_permissions =
-            user_permissions::permission_set_for_user(current_user.id).await?;
-        current_permissions.require(Permission::UserInvitesCreate)?;
-        let nav = NavView::from_permissions(&current_permissions);
-
-        Ok(Some((current_user, nav)))
-    }
-
-    fn normalize_note(value: Option<&str>) -> Option<String> {
-        value
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
+    async fn invite_permissions(user: &User) -> laravel::Result<PermissionSet> {
+        let permissions = user_permissions::permission_set_for_user(user.id).await?;
+        permissions.require(Permission::UserInvitesCreate)?;
+        Ok(permissions)
     }
 }

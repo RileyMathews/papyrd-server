@@ -27,8 +27,8 @@
     {% for user in users %}
     <tr>
       <td><strong>{{ user.username }}</strong></td>
-      <td><small>{{ user.created_at }}</small></td>
-      <td><a href="/admin/users/{{ user.id }}/permissions/edit" role="button" class="outline">Permissions</a></td>
+      <td><small>{{ user.created_at|date("%Y-%m-%d") }}</small></td>
+      <td><a href="{{ route("permissions::edit", user.id) }}" role="button" class="outline">Permissions</a></td>
     </tr>
     {% endfor %}
   </tbody>

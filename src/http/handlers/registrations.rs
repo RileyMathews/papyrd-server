@@ -1,40 +1,33 @@
-use axum::{Form, extract::Query, http::StatusCode, response::Redirect};
 use laravel::{
     auth::Auth,
-    container::Inject,
-    db::{self, values},
-    http::{IntoResponse, Response},
-    model::create,
-    view::{data, view},
+    prelude::*,
+    validation::{Validate, ValidationError},
 };
-use serde::{Deserialize, Serialize};
 
 use crate::{
+    actions::registrations::{self, Registration, SignupAvailability},
     auth,
-    models::{signup_invite::SignupInvite, user::User},
-    permissions::Permission,
-    repositories::user_permissions,
+    models::user::User,
     state::AppState,
 };
 
-#[derive(Deserialize)]
+use super::books;
+
+#[laravel::input]
+#[validate(anyone)]
 pub struct RegistrationForm {
-    username: String,
-    password: String,
     #[serde(default)]
+    #[validate(required.message("Username is required."))]
+    username: String,
+    #[serde(default)]
+    #[validate(required.message("Password is required."))]
+    password: String,
     invite: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[laravel::query]
 pub struct SignupQuery {
     invite: Option<String>,
-}
-
-#[derive(Serialize)]
-struct SignupAvailability {
-    signup_closed: bool,
-    initial_setup: bool,
-    invite_unlocked: bool,
 }
 
 pub async fn create(
@@ -43,214 +36,116 @@ pub async fn create(
     auth: Auth<User>,
 ) -> laravel::Result<Response> {
     if auth.user().await?.is_some() {
-        return Ok(Redirect::to("/").into_response());
+        return Ok(redirect!(books::home).status(303).into_response());
     }
 
-    let invite_key = normalize_invite_key(query.invite.as_deref());
-    let signup_availability = signup_availability(&state, invite_key.as_deref()).await?;
-    let status = if signup_availability.signup_closed {
-        StatusCode::FORBIDDEN
-    } else {
-        StatusCode::OK
-    };
-
-    Ok(view(
-        "pages.signup",
-        data! {
-            username => "",
-            error => (),
-            invalid_invite => signup_availability.signup_closed && invite_key.is_some(),
-            availability => signup_availability,
-            invite_key,
-        },
-    )
-    .with_status(status)
-    .into_response())
+    let invite_key = invite_key(query.invite.as_deref());
+    let availability =
+        registrations::availability(state.disable_signup_after_first_user(), invite_key).await?;
+    Ok(signup_page(&availability, invite_key, "", None))
 }
 
 pub async fn store(
     state: Inject<AppState>,
     auth: Auth<User>,
-    Form(form): Form<RegistrationForm>,
+    request: Request,
 ) -> laravel::Result<Response> {
     if auth.user().await?.is_some() {
-        return Ok(Redirect::to("/").into_response());
+        return Ok(redirect!(books::home).status(303).into_response());
     }
 
-    let invite_key = normalize_invite_key(form.invite.as_deref());
-    let signup_availability = signup_availability(&state, invite_key.as_deref()).await?;
-    if signup_availability.signup_closed {
-        return Ok(view(
-            "pages.signup",
-            data! {
-                username => "",
-                error => (),
-                invalid_invite => invite_key.is_some(),
-                availability => signup_availability,
-                invite_key,
-            },
-        )
-        .with_status(StatusCode::FORBIDDEN)
-        .into_response());
+    let form: RegistrationForm = request.parse()?;
+    let invite_key = invite_key(form.invite.as_deref());
+    let limit_signup = state.disable_signup_after_first_user();
+    let availability = registrations::availability(limit_signup, invite_key).await?;
+    if availability.signup_closed {
+        return Ok(signup_page(&availability, invite_key, "", None));
     }
 
     let username = form.username.trim();
     let password = form.password.trim();
-    let username_result = auth::normalize_username(username)
-        .ok_or("Username is required.")
-        .and_then(|normalized| {
-            auth::password_validation_error(password).map_or(Ok(normalized), Err)
-        });
-    let normalized_username = match username_result {
-        Ok(normalized) => normalized,
-        Err(error) => {
-            return Ok(view(
-                "pages.signup",
-                data! {
-                    username, error, availability => signup_availability, invite_key, invalid_invite => false,
-                },
-            )
-            .into_response());
+    match form.validate().await {
+        Ok(()) => {}
+        Err(ValidationError::Invalid(errors)) => {
+            let message = errors
+                .errors()
+                .values()
+                .flatten()
+                .next()
+                .map(String::as_str);
+            return Ok(signup_page(&availability, invite_key, username, message));
         }
+        Err(ValidationError::Failed(error)) => return Err(error),
+    }
+    let Some(normalized_username) = auth::normalize_username(username) else {
+        return Ok(signup_page(
+            &availability,
+            invite_key,
+            username,
+            Some("Username is required."),
+        ));
     };
-
-    if User::query()
-        .filter(User::normalized_username.eq(&normalized_username))
-        .exists()
-        .await?
-    {
-        return Ok(view(
-            "pages.signup",
-            data! {
-                username,
-                error => "That username is already taken.",
-                availability => signup_availability,
-                invite_key,
-                invalid_invite => false,
-            },
-        )
-        .into_response());
+    if let Some(error) = auth::password_validation_error(password) {
+        return Ok(signup_page(
+            &availability,
+            invite_key,
+            username,
+            Some(error),
+        ));
     }
 
-    let (password_hash, kosync_userkey_hash) = auth::hash_credentials(password).await?;
-    let mut transaction = db::begin().await?;
-    let created_result = transaction
-        .scope(async |transaction| {
-            let initial_setup = if signup_availability.initial_setup {
-                transaction
-                    .query("lock table users in share row exclusive mode")
-                    .statement()
-                    .await?;
-                !User::query().exists().await?
-            } else {
-                false
-            };
-            if signup_availability.initial_setup
-                && !initial_setup
-                && state.disable_signup_after_first_user()
-            {
-                return Ok(None);
-            }
-
-            let user = create!(User {
-                username,
-                normalized_username,
-                password_hash,
-                kosync_userkey_hash,
-            })
-            .await?;
-            if initial_setup {
-                user_permissions::grant_permissions(user.id, &Permission::ALL, user.id).await?;
-            } else if let Some(key) = invite_key
-                .as_deref()
-                .filter(|_| signup_availability.invite_unlocked)
-            {
-                let claimed = SignupInvite::query()
-                    .filter(SignupInvite::open() & SignupInvite::invite_key.eq(key))
-                    .update_values(values! { used_at: db::raw!("now()"), used_by_user_id: user.id })
-                    .await?;
-                if claimed == 0 {
-                    return Ok(None);
-                }
-            }
-            Ok(Some(user))
-        })
-        .await;
-
-    let created = match created_result {
-        Ok(Some(created)) => {
-            transaction.commit().await?;
-            created
+    match registrations::register(
+        username,
+        &normalized_username,
+        password,
+        limit_signup,
+        availability.initial_setup,
+        invite_key.filter(|_| availability.invite_unlocked),
+    )
+    .await?
+    {
+        Registration::Created(user) => {
+            auth.login(&user).await?;
+            Ok(redirect!(books::home).status(303).into_response())
         }
-        Ok(None) => {
-            transaction.rollback().await?;
-            return Ok(view(
-                "pages.signup",
-                data! {
-                    username,
-                    error => signup_availability
-                        .invite_unlocked
-                        .then_some("This invite link is no longer available."),
-                    availability => SignupAvailability {
-                        signup_closed: true, initial_setup: false, invite_unlocked: false,
-                    },
-                    invite_key,
-                    invalid_invite => signup_availability.invite_unlocked,
-                },
-            )
-            .with_status(StatusCode::FORBIDDEN)
-            .into_response());
-        }
-        Err(error) if db::is_unique_violation(&error) => {
-            transaction.rollback().await?;
-            return Ok(view(
-                "pages.signup",
-                data! {
-                    username,
-                    error => "That username is already taken.",
-                    availability => signup_availability,
-                    invite_key,
-                    invalid_invite => false,
-                },
-            )
-            .into_response());
-        }
-        Err(error) => return Err(error),
-    };
-    auth.login(&created).await?;
-    Ok(Redirect::to("/").into_response())
+        Registration::UsernameTaken => Ok(signup_page(
+            &availability,
+            invite_key,
+            username,
+            Some("That username is already taken."),
+        )),
+        Registration::Closed => Ok(signup_page(
+            &SignupAvailability {
+                signup_closed: true,
+                initial_setup: false,
+                invite_unlocked: false,
+            },
+            invite_key.filter(|_| availability.invite_unlocked),
+            username,
+            availability
+                .invite_unlocked
+                .then_some("This invite link is no longer available."),
+        )),
+    }
 }
 
-async fn signup_availability(
-    state: &AppState,
+fn signup_page(
+    availability: &SignupAvailability,
     invite_key: Option<&str>,
-) -> laravel::Result<SignupAvailability> {
-    let has_users = User::query().exists().await?;
-    let signup_limited = state.disable_signup_after_first_user() && has_users;
-    let invite_unlocked = if signup_limited {
-        match invite_key {
-            Some(invite_key) => {
-                SignupInvite::query()
-                    .filter(SignupInvite::open() & SignupInvite::invite_key.eq(invite_key))
-                    .exists()
-                    .await?
-            }
-            None => false,
-        }
-    } else {
-        false
-    };
-
-    Ok(SignupAvailability {
-        signup_closed: signup_limited && !invite_unlocked,
-        initial_setup: !has_users,
-        invite_unlocked,
-    })
+    username: &str,
+    error: Option<&str>,
+) -> Response {
+    view(
+        "pages.signup",
+        data! {
+            username, error, availability, invite_key,
+            invalid_invite => availability.signup_closed && invite_key.is_some(),
+        },
+    )
+    .with_status(if availability.signup_closed { 403 } else { 200 })
+    .into_response()
 }
 
-fn normalize_invite_key(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+fn invite_key(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }

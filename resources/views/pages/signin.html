@@ -8,18 +8,19 @@
   </hgroup>
   <p>Use the username you signed up with to access the shared catalog.</p>
 
-  {% if error %}
-  <article class="pico-background-red-150 pico-color-red-650">{{ error }}</article>
+  {% set message = error("username", form="login") or error("password", form="login") %}
+  {% if message %}
+  <article class="pico-background-red-150 pico-color-red-650">{{ message }}</article>
   {% endif %}
 
-  <form method="post" action="/login">
+  <form method="post" action="{{ route("sessions::store") }}">
     {{ csrf_field() }}
     <label>
       Username
       <input
         type="text"
         name="username"
-        value="{{ username }}"
+        value="{{ old("username", "")|trim }}"
         autocomplete="username"
         required
       />
@@ -38,7 +39,7 @@
 
   <p>
     Need an account?
-    <a href="/register">Create one</a>
+    <a href="{{ route("registrations::create") }}">Create one</a>
   </p>
 </article>
 {% endblock %}

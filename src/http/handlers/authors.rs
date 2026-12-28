@@ -1,58 +1,28 @@
-use axum::{extract::Path, response::Redirect};
-use laravel::{
-    auth::Auth,
-    http::{IntoResponse, Response},
-    view::{data, view},
-};
-use serde_json::json;
+use laravel::{prelude::*, view::View};
 
-use crate::{
-    models::user::User,
-    repositories::{publications, user_permissions},
-};
+use crate::{models::user::User, repositories::publications};
 
 use super::nav::NavView;
 
-use super::{author_key_segment, books::book_cards};
-
-pub async fn index(auth: Auth<User>) -> laravel::Result<Response> {
-    let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/login").into_response());
-    };
-    let permissions = user_permissions::permission_set_for_user(user.id).await?;
-    let nav = NavView::from_permissions(&permissions);
-
-    let authors: Vec<_> = publications::list_authors()
-        .await?
-        .into_iter()
-        .map(|author| {
-            json!({
-                "href": format!("/authors/{}", author_key_segment(&author.key)),
-                "name": author.name,
-                "publication_count": author.publication_count,
-                "cover_publication_ids": author.cover_publication_ids,
-            })
-        })
-        .collect();
+pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<View> {
+    let nav = NavView::for_user(&user).await?;
+    let authors = publications::list_authors().await?;
     Ok(view(
         "pages.authors",
         data! { authors, nav, active_nav => "authors" },
-    )
-    .into_response())
+    ))
 }
 
-pub async fn show(Path(author_key): Path<String>, auth: Auth<User>) -> laravel::Result<Response> {
-    let Some(user) = auth.user().await? else {
-        return Ok(Redirect::to("/login").into_response());
-    };
-    let permissions = user_permissions::permission_set_for_user(user.id).await?;
-    let nav = NavView::from_permissions(&permissions);
-
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    Params(author_key): Params<String>,
+) -> laravel::Result<Response> {
     let author_key = author_key.trim().to_lowercase();
     let Some(author_name) = publications::find_author_name(&author_key).await? else {
-        return Ok(Redirect::to("/authors").into_response());
+        return Ok(redirect!(index).status(303).into_response());
     };
-    let books = book_cards(publications::list_publications_by_author(&author_key).await?);
+    let nav = NavView::for_user(&user).await?;
+    let books = publications::list_publications_by_author(&author_key).await?;
     Ok(view(
         "pages.author_detail",
         data! { author_name, books, nav, active_nav => "authors" },

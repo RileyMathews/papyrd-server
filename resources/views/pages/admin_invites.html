@@ -27,7 +27,7 @@
   <article class="pico-background-jade-150 pico-color-jade-650">Invite expired.</article>
   {% endif %}
 
-  <form method="post" action="/admin/invites">
+  <form method="post" action="{{ route("invites::store") }}">
     {{ csrf_field() }}
     <fieldset role="group">
       <input
@@ -60,12 +60,12 @@
     <tbody>
       {% for invite in invites %}
       <tr>
-        <td><a href="{{ invite.link }}">Invite link</a></td>
+        <td><a href="{{ route("registrations::create", invite=invite.invite_key) }}">Invite link</a></td>
         <td>{% if invite.note is not none %}{{ invite.note }}{% else %}—{% endif %}</td>
-        <td><small>{{ invite.created_by }}</small></td>
-        <td><small>{{ invite.expires_at }}</small></td>
+        <td><small>{{ invite.created_by if invite.created_by is not none else "Deleted user" }}</small></td>
+        <td><small>{{ invite.expires_at|date("%Y-%m-%d %H:%M UTC") }}</small></td>
         <td>
-          <form method="post" action="/admin/invites/{{ invite.id }}" class="form-flush">
+           <form method="post" action="{{ route("invites::destroy", invite.id) }}" class="form-flush">
             <input type="hidden" name="_method" value="DELETE" />
             {{ csrf_field() }}
             <button type="submit" class="secondary">Expire</button>

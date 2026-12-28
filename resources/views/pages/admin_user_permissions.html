@@ -3,7 +3,7 @@
 {% block content %}
 <!-- ── Toolbar ── -->
 <nav class="detail-toolbar">
-  <a href="/admin/users" class="detail-back">← Back to users</a>
+  <a href="{{ route("admin::users::index") }}" class="detail-back">← Back to users</a>
 </nav>
 
 <article class="narrow-page">
@@ -18,7 +18,7 @@
   <article class="pico-background-jade-150 pico-color-jade-650">Permissions saved.</article>
   {% endif %}
 
-  <form method="post" action="/admin/users/{{ user_id }}/permissions">
+  <form method="post" action="{{ route("permissions::update", user_id) }}">
     <input type="hidden" name="_method" value="PATCH" />
     {{ csrf_field() }}
     <fieldset>
@@ -29,7 +29,7 @@
           <input
             type="checkbox"
             role="switch"
-            name="permissions"
+            name="permissions[]"
             value="{{ permission.value }}"
             {% if permission.checked %}checked{% endif %}
           />

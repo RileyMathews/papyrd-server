@@ -11,7 +11,7 @@
       </p>
     </hgroup>
     {% if nav.can_upload_publications %}
-    <a href="/books/create" role="button">Upload a book</a>
+    <a href="{{ route("books::uploads::create") }}" role="button">Upload a book</a>
     {% endif %}
   </div>
 </section>
@@ -27,7 +27,7 @@
 <div class="author-list">
   {% for author in authors %}
   <article class="author-card">
-    <a href="{{ author.href }}" class="author-card-link">
+    <a href="{{ route("handlers::authors::show", author.key) }}" class="author-card-link">
       <hgroup>
         <h2>{{ author.name }}</h2>
         <p>
@@ -40,7 +40,7 @@
         {% for pub_id in author.cover_publication_ids %}
         <div class="author-cover-item">
           <img
-            src="/books/{{ pub_id }}/cover"
+             src="{{ route("covers::show", pub_id) }}"
             alt=""
             loading="lazy"
             onerror="this.style.display = 'none'"
