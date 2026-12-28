@@ -1,11 +1,9 @@
-use std::{net::SocketAddr, num::NonZeroU64, path::PathBuf, time::Duration};
+use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::{
     config::{Config, Env, cors::Allowed, filesystems::LocalDisk},
     cookie::SameSite,
 };
-use sha2::{Digest, Sha256};
 
 pub(crate) struct Papyrd {
     pub ingest_root: PathBuf,
@@ -24,27 +22,10 @@ pub(crate) fn configure(config: &mut Config, env: &Env) {
         connection.max_connections = max_connections;
     }
 
-    let use_legacy_host = env.get::<String>("SERVER_HOST").is_none();
-    let use_legacy_port = env.get::<String>("SERVER_PORT").is_none();
-    let legacy_address = if use_legacy_host || use_legacy_port {
-        env.get::<SocketAddr>("PAPYRD_BIND_ADDRESS")
-    } else {
-        None
-    };
-    if use_legacy_host && let Some(address) = legacy_address {
-        config.server.host = address.ip().to_string();
-    }
-    if use_legacy_port {
-        config.server.port = legacy_address.map_or(3000, |address| address.port());
+    if env.get::<String>("SERVER_PORT").is_none() {
+        config.server.port = 3000;
     }
 
-    if config.app.key.is_none()
-        && let Some(secret) = env.get::<String>("PAPYRD_SESSION_SECRET")
-    {
-        let digest = Sha256::digest(secret.as_bytes());
-        let key = STANDARD.encode(&digest[..config.app.cipher.key_size()]);
-        config.app.key = Some(format!("base64:{key}"));
-    }
     config.session.cookie = "papyrd_session".into();
     config.session.expire_on_close = true;
     config.session.http_only = true;

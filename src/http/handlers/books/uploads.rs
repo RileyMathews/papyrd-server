@@ -13,8 +13,6 @@ use super::NavView;
 pub struct UploadForm {
     #[serde(default)]
     files: Vec<UploadedFile>,
-    epubs: Option<UploadedFile>,
-    epub: Option<UploadedFile>,
 }
 
 #[derive(Default, Serialize)]
@@ -53,7 +51,7 @@ pub async fn store(
     let nav = NavView::for_user(&user).await?;
     let form: UploadForm = request.validate().await?;
     let mut results = Vec::new();
-    for file in form.files.into_iter().chain(form.epubs).chain(form.epub) {
+    for file in form.files {
         if file.client_name().trim().is_empty() && file.size() == 0 {
             continue;
         }

@@ -13,7 +13,6 @@ use super::books;
 pub struct LoginForm {
     #[validate(required.message("Enter your username."))]
     username: Option<String>,
-    // Existing Argon2 accounts may still have passwords longer than bcrypt accepts.
     #[validate(required.message("Enter your password."))]
     password: Option<String>,
 }
