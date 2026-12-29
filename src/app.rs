@@ -25,6 +25,14 @@ pub fn configure() -> ApplicationBuilder {
             auth.discover(env!("CARGO_CRATE_NAME"))
                 .session::<BrowserUsers>();
         })
+        .with_middleware(|middleware, config| {
+            let proxies = &config.section::<config::Papyrd>().trusted_proxies;
+            if !proxies.is_empty() {
+                middleware
+                    .try_trust_proxies(proxies)
+                    .expect("Invalid PAPYRD_TRUSTED_PROXIES");
+            }
+        })
         .with_routing(|routing, _| {
             routing.web(routes::web::routes);
             routing.routes(routes::protocols::routes);
