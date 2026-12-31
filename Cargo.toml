@@ -8,8 +8,8 @@ md5 = "0.8.1"
 notify = "8.2"
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database-postgres", "minijinja"] }
-laravel_database = { package = "laravel-rust-database", version = "=0.4.0" }
+laravel = { package = "laravel-rust", version = "=0.7.0", default-features = false, features = ["database-postgres", "minijinja"] }
+laravel_database = { package = "laravel-rust-database", version = "=0.7.0" }
 percent-encoding = "2.3"
 quick-xml = "0.42"
 serde = { version = "1.0.229", features = ["derive"] }
